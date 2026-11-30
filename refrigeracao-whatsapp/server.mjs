@@ -2,7 +2,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import pg from "pg";
 import {advance,closingMessage} from "./bot.mjs";
-import {shouldHandleMessage,isProtectedPhone,shouldPauseForManualReply} from "./selective.mjs";
+import {shouldHandleMessage,isProtectedPhone,shouldPauseForManualReply,manualPauseState} from "./selective.mjs";
 import {appReplyPhones} from "./coexistence.mjs";
 import {verifyYCloudSignature,relevantYCloudEvent} from "./ycloud.mjs";
 import {createDashboard} from "./dashboard.mjs";
@@ -86,7 +86,7 @@ async function handleInbound(message){
  const existing=await pool.query("SELECT stage,mode,data,last_message_at FROM wa_sessions WHERE phone=$1",[phone]);
  if(!eligible(phone,incoming,existing.rows[0]||null,active))return;
  // Transcribe only an already eligible, signed commercial event; fail back to human.
- if(incoming.type==="audio"&&unifiedEnabled()){
+ if(incoming.type==="audio"&&unifiedEnabled()&&manualPauseState(existing.rows[0])!=="paused"){
   try{
    const transcript=await commercialAudio(process.env,incoming.media);
    if(transcript&&!/^(?:confirmar|confirmo|sim|aceito|aceitar|menu|cancelar|0|[1-9])\s*[.!]?$/i.test(transcript.trim())){incoming.type="text";incoming.text=transcript;incoming.fromAudio=true;}
@@ -105,8 +105,19 @@ async function handleInbound(message){
    await db.query("COMMIT");
    return; // Conversa privada: não gerar resposta, pedido ou conteúdo na fila.
   }
+  const pause=manualPauseState(current);
+  if(pause==="paused"){
+   if(unifiedEnabled()&&incoming.text){
+    await db.query("SAVEPOINT romeu_paused_history");
+    try{await history.save(db,phone,messageId,incoming.text,"","human");await db.query("RELEASE SAVEPOINT romeu_paused_history");}
+    catch{await db.query("ROLLBACK TO SAVEPOINT romeu_paused_history");await db.query("RELEASE SAVEPOINT romeu_paused_history");}
+   }
+   await db.query("UPDATE wa_sessions SET last_message_at=now(),updated_at=now() WHERE phone=$1",[phone]);
+   await db.query("COMMIT");return;
+  }
   const legacyPrivate=current.mode==="human"&&current.data?.commercialActivated!==true;
-  const flowSession={stage:legacyPrivate?"menu":current.stage,mode:legacyPrivate?"bot":current.mode,data:{...(legacyPrivate?{}:current.data),commercialActivated:true}};
+  const flowSession={stage:legacyPrivate?"menu":current.stage,mode:legacyPrivate||pause==="expired"?"bot":current.mode,data:{...(legacyPrivate?{}:current.data),commercialActivated:true}};
+  if(pause==="expired")delete flowSession.data.manualPauseUntil;
   let move=advance(flowSession,{...incoming,technicalMode:active});
   // Speech never authorizes an order: preserve the previous stage and ask for typed confirmation.
   if(incoming.fromAudio&&move.order)move={...flowSession,reply:"🎙️ Entendi seu áudio. Para confirmar o pedido, envie CONFIRMAR por escrito."};
@@ -166,8 +177,13 @@ async function handleManualReply(phone,at=new Date(),manualEvent=null){
  try{
   await db.query("BEGIN");
   const existing=await db.query("SELECT mode,data,last_message_at FROM wa_sessions WHERE phone=$1 FOR UPDATE",[phone]);
-  if(active || shouldPauseForManualReply(existing.rows[0])){
-   if(!active)await db.query("UPDATE wa_sessions SET mode='human',updated_at=now() WHERE phone=$1",[phone]);
+  if(active || shouldPauseForManualReply(existing.rows[0]) || manualPauseState(existing.rows[0]) || (unifiedEnabled()&&existing.rows[0]?.data?.commercialActivated===true&&existing.rows[0]?.mode==="human")){
+   if(!active){
+    const old=existing.rows[0];
+    const timed=unifiedEnabled()&&(manualPauseState(old)||(old?.mode==="bot"&&!old?.data?.handoffPending));
+    if(timed)await db.query("UPDATE wa_sessions SET mode='human',data=data||jsonb_build_object('manualPauseUntil',(now()+interval '10 minutes')::text),updated_at=now() WHERE phone=$1",[phone]);
+    else await db.query("UPDATE wa_sessions SET mode='human',updated_at=now() WHERE phone=$1",[phone]);
+   }
    if(unifiedEnabled()&&manualEvent?.id&&manualEvent?.text&&existing.rows[0]?.data?.commercialActivated===true){
     await db.query("SAVEPOINT romeu_manual_history");
     try{await history.save(db,phone,"manual:"+manualEvent.id,"",manualEvent.text,"human");await db.query("RELEASE SAVEPOINT romeu_manual_history");}
@@ -194,7 +210,7 @@ async function receiveYCloudEvent(event){
  }else if(event.kind==="manual_reply"){
   const active=(await technical.status()).active;
   const previous=await pool.query("SELECT mode,data,last_message_at FROM wa_sessions WHERE phone=$1",[event.phone]);
-  if(!active&&!shouldPauseForManualReply(previous.rows[0]))return false;
+  if(!active&&!shouldPauseForManualReply(previous.rows[0])&&!manualPauseState(previous.rows[0])&&!(unifiedEnabled()&&previous.rows[0]?.mode==="human"&&previous.rows[0]?.data?.commercialActivated===true))return false;
  }
  if(isProtectedPhone(event.phone,WHATSAPP_PRIVATE_PHONES))return false;
  const saved=await pool.query("INSERT INTO wa_provider_events(event_id,event_type,payload) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING event_id",[event.id,event.kind,JSON.stringify(event)]);
