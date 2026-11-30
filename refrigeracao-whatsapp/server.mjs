@@ -7,7 +7,7 @@ import {appReplyPhones} from "./coexistence.mjs";
 import {verifyYCloudSignature,relevantYCloudEvent} from "./ycloud.mjs";
 import {createDashboard} from "./dashboard.mjs";
 import {createTechnicalMode} from "./technical-mode.mjs";
-import {allowsAI,contextualAnswer,commercialAudio,createHistory,verifyCentral} from "./romeu-bridge.mjs";
+import {allowsAI,contextualAnswer,commercialAudio,createHistory,verifyCentral,verifySyntheticAudio} from "./romeu-bridge.mjs";
 
 const DB_URL=process.env.DATABASE_URL||"";
 const APP_SECRET=process.env.WHATSAPP_APP_SECRET||"";
@@ -459,6 +459,9 @@ if(unifiedEnabled())setTimeout(async()=>{
   if(process.env.ROMEU_UNIFIED_SMOKE_TEST==="true"&&status.ai){
    const result=await contextualAnswer(process.env,"Como funciona a higienização de ar-condicionado?",[{prompt:"Quero saber sobre limpeza de split",answer:"Podemos explicar o serviço."}]);
    console.log("ROMEU unified synthetic model: "+(result?"PASS":"NO_SAFE_ANSWER"));
+  }
+  if(process.env.ROMEU_UNIFIED_SMOKE_TEST==="true"&&status.audio){
+   try{const {default:sample}=await import("./synthetic-audio.mjs");console.log("ROMEU unified synthetic audio: "+(await verifySyntheticAudio(process.env,sample)?"PASS":"NO_MATCH"));}catch{console.warn("ROMEU unified synthetic audio: FAIL");}
   }
  }catch(e){console.warn("ROMEU unified health: FAIL "+String(e?.code||e?.message||"unknown").slice(0,80));}
 },2000).unref();
