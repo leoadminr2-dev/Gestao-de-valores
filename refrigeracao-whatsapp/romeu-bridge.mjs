@@ -25,6 +25,10 @@ export async function verifyCentral(env,fetcher=fetch){
  const status=await callCentral(env,"/internal/romeu/commercial",JSON.stringify({health:true}),"application/json",45000,fetcher);
  return {connected:status?.ok===true,ai:status?.ai===true,audio:status?.audio===true};
 }
+export async function verifySyntheticAudio(env,bytes,fetcher=fetch){
+ const result=await callCentral(env,"/internal/romeu/audio",bytes,"application/octet-stream",145000,fetcher);
+ return typeof result?.transcript==="string"&&/limpeza/i.test(result.transcript);
+}
 export async function contextualAnswer(env,input,history,fetcher=fetch){
  const r=await callCentral(env,"/internal/romeu/commercial",JSON.stringify({input:text(input),history:(history||[]).slice(-6).map(x=>({prompt:text(x.prompt),answer:text(x.answer)}))}),"application/json",22000,fetcher);
  const a=r?.answer;
