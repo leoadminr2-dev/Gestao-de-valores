@@ -7,6 +7,7 @@ import {appReplyPhones} from "./coexistence.mjs";
 import {verifyYCloudSignature,relevantYCloudEvent} from "./ycloud.mjs";
 import {createDashboard} from "./dashboard.mjs";
 import {createTechnicalMode} from "./technical-mode.mjs";
+import {allowsAI,contextualAnswer,commercialAudio,createHistory} from "./romeu-bridge.mjs";
 
 const DB_URL=process.env.DATABASE_URL||"";
 const APP_SECRET=process.env.WHATSAPP_APP_SECRET||"";
@@ -37,6 +38,8 @@ function scheduleTechnical(due){
  technicalTimer.unref();
 }
 const technical=createTechnicalMode(pool);
+const history=createHistory(pool);
+const unifiedEnabled=()=>process.env.ROMEU_UNIFIED_AI_ENABLED==="true";
 const protectedPhone=phone=>isProtectedPhone(phone,WHATSAPP_PRIVATE_PHONES);
 function eligible(phone,incoming,session,active){
  if(protectedPhone(phone))return false;
@@ -82,6 +85,13 @@ async function handleInbound(message){
  // Do not create a database row for a personal message without service intent.
  const existing=await pool.query("SELECT stage,mode,data,last_message_at FROM wa_sessions WHERE phone=$1",[phone]);
  if(!eligible(phone,incoming,existing.rows[0]||null,active))return;
+ // Transcribe only an already eligible, signed commercial event; fail back to human.
+ if(incoming.type==="audio"&&unifiedEnabled()){
+  try{
+   const transcript=await commercialAudio(process.env,incoming.media);
+   if(transcript&&!/^(?:confirmar|confirmo|sim|aceito|aceitar|menu|cancelar|0|[1-9])\s*[.!]?$/i.test(transcript.trim())){incoming.type="text";incoming.text=transcript;incoming.fromAudio=true;}
+  }catch{console.warn("ROMEU commercial audio unavailable; keeping original handoff");}
+ }
  const db=await pool.connect();
  let duplicate=false;
  try{
@@ -96,7 +106,24 @@ async function handleInbound(message){
    return; // Conversa privada: não gerar resposta, pedido ou conteúdo na fila.
   }
   const legacyPrivate=current.mode==="human"&&current.data?.commercialActivated!==true;
-  const move=advance({stage:legacyPrivate?"menu":current.stage,mode:legacyPrivate?"bot":current.mode,data:{...(legacyPrivate?{}:current.data),commercialActivated:true}},{...incoming,technicalMode:active});
+  const flowSession={stage:legacyPrivate?"menu":current.stage,mode:legacyPrivate?"bot":current.mode,data:{...(legacyPrivate?{}:current.data),commercialActivated:true}};
+  let move=advance(flowSession,{...incoming,technicalMode:active});
+  // Speech never authorizes an order: preserve the previous stage and ask for typed confirmation.
+  if(incoming.fromAudio&&move.order)move={...flowSession,reply:"🎙️ Entendi seu áudio. Para confirmar o pedido, envie CONFIRMAR por escrito."};
+  if(unifiedEnabled()&&allowsAI(incoming,flowSession,move)){
+   try{
+    // Savepoint keeps deterministic fallback usable even if the history query fails.
+    await db.query("SAVEPOINT romeu_context");
+    const turns=await history.recent(phone,db);
+    const contextual=await contextualAnswer(process.env,incoming.text,turns);
+    if(contextual)move={...move,reply:contextual+"\n\n"+move.reply};
+    await db.query("RELEASE SAVEPOINT romeu_context");
+   }catch{
+    await db.query("ROLLBACK TO SAVEPOINT romeu_context").catch(()=>{});
+    await db.query("RELEASE SAVEPOINT romeu_context").catch(()=>{});
+    console.warn("ROMEU context unavailable; using deterministic reply");
+   }
+  }
   if(move.mode==="bot"&&!/^(cancelar|desistir|cancela)$/.test(String(incoming.text||"").trim().toLowerCase())){
    move.data={...move.data,commercialActivated:true};
   }
@@ -117,6 +144,11 @@ async function handleInbound(message){
   }
   await db.query("UPDATE wa_sessions SET stage=$2,mode=$3,data=$4,last_message_at=now(),updated_at=now() WHERE phone=$1",[phone,move.stage,persistedMode,JSON.stringify(persistedData)]);
   if(reply)await db.query("INSERT INTO wa_outbound (incoming_message_id,phone,message) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",[messageId,phone,reply]);
+  if(unifiedEnabled()&&(incoming.text||reply)){
+   await db.query("SAVEPOINT romeu_history");
+   try{await history.save(db,phone,messageId,incoming.text,reply);await db.query("RELEASE SAVEPOINT romeu_history");}
+   catch{await db.query("ROLLBACK TO SAVEPOINT romeu_history");await db.query("RELEASE SAVEPOINT romeu_history");console.warn("ROMEU history unavailable");}
+  }
   await db.query("COMMIT");
  }catch(err){
   try{await db.query("ROLLBACK");}catch{}
@@ -124,7 +156,7 @@ async function handleInbound(message){
  }finally{db.release();}
  // The durable outbound queue is drained by the provider event worker/timer.
 }
-async function handleManualReply(phone,at=new Date()){
+async function handleManualReply(phone,at=new Date(),manualEvent=null){
  if(protectedPhone(phone))return;
  const active=(await technical.status()).active;
  if(active)await technical.manualAssist(phone,at);
@@ -136,6 +168,11 @@ async function handleManualReply(phone,at=new Date()){
   const existing=await db.query("SELECT mode,data,last_message_at FROM wa_sessions WHERE phone=$1 FOR UPDATE",[phone]);
   if(active || shouldPauseForManualReply(existing.rows[0])){
    if(!active)await db.query("UPDATE wa_sessions SET mode='human',updated_at=now() WHERE phone=$1",[phone]);
+   if(unifiedEnabled()&&manualEvent?.id&&manualEvent?.text&&existing.rows[0]?.data?.commercialActivated===true){
+    await db.query("SAVEPOINT romeu_manual_history");
+    try{await history.save(db,phone,"manual:"+manualEvent.id,"",manualEvent.text,"human");await db.query("RELEASE SAVEPOINT romeu_manual_history");}
+    catch{await db.query("ROLLBACK TO SAVEPOINT romeu_manual_history");await db.query("RELEASE SAVEPOINT romeu_manual_history");}
+   }
    if(active)await db.query("UPDATE wa_provider_events SET processed_at=now(),lease_until=NULL,last_error='HUMAN_TAKEOVER' WHERE processed_at IS NULL AND event_type='incoming' AND payload->>'phone'=$1 AND created_at<=$2::timestamptz",[phone,at]);
    await db.query("UPDATE wa_outbound SET cancelled_at=now(),last_error='HUMAN_TAKEOVER' WHERE phone=$1 AND sent_at IS NULL AND cancelled_at IS NULL",[phone]);
   }
@@ -167,7 +204,7 @@ async function receiveYCloudEvent(event){
 async function processYCloudEvents(){
  if(!ycloudReady&&!metaReady)return;
  for(let i=0;i<20;i++){
-  const claim=await pool.query("UPDATE wa_provider_events SET lease_until=now()+interval '90 seconds',attempts=attempts+1 WHERE event_id=(SELECT e.event_id FROM wa_provider_events e WHERE e.processed_at IS NULL AND e.attempts<20 AND (e.lease_until IS NULL OR e.lease_until<now()) AND (e.event_type='manual_reply' OR NOT EXISTS (SELECT 1 FROM wa_technical_waiting q JOIN wa_technical_mode m ON m.run_id=q.run_id AND m.active_until>now() WHERE q.phone=e.payload->>'phone' AND q.responded_at>now()-interval '10 minutes')) ORDER BY CASE WHEN e.event_type='manual_reply' THEN 0 ELSE 1 END,e.created_at LIMIT 1 FOR UPDATE OF e SKIP LOCKED) RETURNING event_id,payload,created_at");
+  const claim=await pool.query("UPDATE wa_provider_events SET lease_until=now()+interval '240 seconds',attempts=attempts+1 WHERE event_id=(SELECT e.event_id FROM wa_provider_events e WHERE e.processed_at IS NULL AND e.attempts<20 AND (e.lease_until IS NULL OR e.lease_until<now()) AND (e.event_type='manual_reply' OR NOT EXISTS (SELECT 1 FROM wa_technical_waiting q JOIN wa_technical_mode m ON m.run_id=q.run_id AND m.active_until>now() WHERE q.phone=e.payload->>'phone' AND q.responded_at>now()-interval '10 minutes')) ORDER BY CASE WHEN e.event_type='manual_reply' THEN 0 ELSE 1 END,e.created_at LIMIT 1 FOR UPDATE OF e SKIP LOCKED) RETURNING event_id,payload,created_at");
   if(!claim.rowCount)break;
   const event=claim.rows[0].payload;
   try{
@@ -184,7 +221,7 @@ async function processYCloudEvents(){
      }
     }
    }
-   if(event.kind==="manual_reply"){await handleManualReply(event.phone,claim.rows[0].created_at);}
+   if(event.kind==="manual_reply"){await handleManualReply(event.phone,claim.rows[0].created_at,event);}
    else if(event.kind==="incoming"){
     await handleInbound(event.provider==="meta"?event.message:{from:event.phone,id:"ycloud-"+event.messageId,type:event.messageType,text:{body:event.text||""},media:event.media||null});
    }
@@ -323,7 +360,7 @@ const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url||"/","http://localhost");
   if(await dashboard(req,res,url))return;
   if(req.method==="GET"&&url.pathname==="/healthz"){
-   return json(res,200,{service:"leonardo-refrigeracao-whatsapp",status:metaReady?"configured":"awaiting_meta_onboarding",database:DB_URL?"configured":"missing",wix:WIX_CLIENT_ID?"configured":"missing",graphApi:API_VERSION,yCloud:ycloudReady?(YCLOUD_TEST_MODE?"test_mode":"enabled"):YCLOUD_WEBHOOK_SECRET?"paused":"awaiting_webhook_secret"});
+   return json(res,200,{service:"leonardo-refrigeracao-whatsapp",status:metaReady?"configured":"awaiting_meta_onboarding",database:DB_URL?"configured":"missing",wix:WIX_CLIENT_ID?"configured":"missing",graphApi:API_VERSION,romeuUnified:unifiedEnabled(),yCloud:ycloudReady?(YCLOUD_TEST_MODE?"test_mode":"enabled"):YCLOUD_WEBHOOK_SECRET?"paused":"awaiting_webhook_secret"});
   }
   if(url.pathname==="/webhook/ycloud"){
    if(req.method==="GET")return json(res,200,{service:"leonardo-refrigeracao-whatsapp",provider:"ycloud",state:ycloudReady?"ready":"paused"});
