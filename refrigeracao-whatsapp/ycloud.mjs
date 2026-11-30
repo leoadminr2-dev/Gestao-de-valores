@@ -25,11 +25,11 @@ export function relevantYCloudEvent(event,businessNumber,{allTypes=false}={}) {
   if(!["text","image","video","interactive","button"].includes(msg.type)&&!(allTypes&&["audio","document","sticker","location","contacts","reaction","unsupported","order"].includes(msg.type)))return null;
   const text=msg.type==="text"?String(msg.text?.body||""):"";
   let media;
-  if(msg.type==="image"||msg.type==="video"){
+  if(["image","video","audio"].includes(msg.type)){
    const m=msg[msg.type]||{},link=String(m.link||""),id=String(m.id||"");
    try{
     const u=new URL(link);
-    if(link.length<=4096&&u.protocol==="https:"&&u.hostname==="api.ycloud.com"&&/^\/v2\/whatsapp\/media\/download\/[A-Za-z0-9_-]+$/.test(u.pathname)&&/^[A-Za-z0-9_-]{1,160}$/.test(id))
+    if(link.length<=4096&&u.protocol==="https:"&&u.hostname==="api.ycloud.com"&&!u.username&&!u.password&&!u.port&&/^\/v2\/whatsapp\/media\/download\/[A-Za-z0-9_-]+$/.test(u.pathname)&&/^[A-Za-z0-9_-]{1,160}$/.test(id))
       media={provider:"ycloud",type:msg.type,id,link,mimeType:String(m.mime_type||"").slice(0,80)};
    }catch{}
   }
@@ -40,7 +40,7 @@ export function relevantYCloudEvent(event,businessNumber,{allTypes=false}={}) {
   if(phone(msg.from)!==sender)return null;
   const customer=phone(msg.to);
   if(customer.length<10||customer.length>15||customer===sender)return null;
-  return {id:event.id,kind:"manual_reply",phone:customer};
+  return {id:event.id,kind:"manual_reply",phone:customer,text:msg.type==="text"?String(msg.text?.body||"").slice(0,1000):""};
  }
  return null;
 }
