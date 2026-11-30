@@ -720,7 +720,7 @@ function brazilHour(when=new Date()) {
 export function openingGreeting(when=new Date()) {
   const hour=brazilHour(when);
   const greeting=hour>=5&&hour<12?"Bom dia":hour>=12&&hour<18?"Boa tarde":"Boa noite";
-  return greeting+"! 👋\n\nSou a *assistente virtual da Leonardo Moreira Refrigeração*. Este é nosso atendimento automático, acompanhado pelo técnico Leonardo.";
+  return greeting+"! 👋\n\nSou o *Romeu, assistente virtual da Leonardo Moreira Refrigeração*. Este é nosso atendimento automático, acompanhado pelo técnico Leonardo.";
 }
 
 export function advance(session,incoming) {
