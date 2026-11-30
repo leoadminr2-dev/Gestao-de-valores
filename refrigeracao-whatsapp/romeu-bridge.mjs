@@ -21,6 +21,10 @@ export function allowsAI(incoming,current,move){
  const t=text(incoming.text).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
  return /\b(?:como|por que|porque|qual a diferenca|e nesse caso|e nesse aparelho|e nele|isso inclui|isso funciona|o que inclui|fazem isso)\b/.test(t)&&!/\b(?:preco|valor|quanto|custa|garantia|desconto|agendar|horario|pagamento|confirmar|cancelar|endereco|risco|choque|fumaca|fogo|queimado|vazamento|gas|senha|pix|cartao)\b|\d/.test(t);
 }
+export async function verifyCentral(env,fetcher=fetch){
+ const status=await callCentral(env,"/internal/romeu/commercial",JSON.stringify({health:true}),"application/json",45000,fetcher);
+ return {connected:status?.ok===true,ai:status?.ai===true,audio:status?.audio===true};
+}
 export async function contextualAnswer(env,input,history,fetcher=fetch){
  const r=await callCentral(env,"/internal/romeu/commercial",JSON.stringify({input:text(input),history:(history||[]).slice(-6).map(x=>({prompt:text(x.prompt),answer:text(x.answer)}))}),"application/json",22000,fetcher);
  const a=r?.answer;
@@ -45,6 +49,11 @@ export function createHistory(pool){
  async recent(phone,db=pool){
    await ensure();
    const {rows}=await db.query("SELECT h.prompt,h.answer FROM wa_romeu_history h WHERE h.phone=$1 AND h.created_at>now()-interval '30 days' AND (h.kind='human' OR h.answer='' OR EXISTS(SELECT 1 FROM wa_outbound o WHERE o.incoming_message_id=h.message_id AND o.phone=h.phone AND o.sent_at IS NOT NULL)) ORDER BY h.created_at DESC,h.message_id DESC LIMIT 6",[phone]);
+   // Recover prior confirmed commercial replies when the new history is still empty.
+   if(rows.length<6){
+    const old=await db.query("SELECT e.payload->>'text' AS prompt,o.message AS answer FROM wa_provider_events e JOIN wa_outbound o ON o.incoming_message_id='ycloud-'||(e.payload->>'messageId') AND o.phone=$1 WHERE e.event_type='incoming' AND e.payload->>'phone'=$1 AND e.processed_at IS NOT NULL AND o.sent_at IS NOT NULL AND e.created_at>now()-interval '30 days' AND NOT EXISTS(SELECT 1 FROM wa_romeu_history h WHERE h.message_id=o.incoming_message_id) ORDER BY e.created_at DESC LIMIT $2",[phone,6-rows.length]);
+    return [...old.rows.reverse(),...rows.reverse()];
+   }
    return rows.reverse();
  },
  async save(db,phone,id,prompt,answer,kind="bot"){
