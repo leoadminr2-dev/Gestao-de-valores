@@ -64,6 +64,12 @@ export function shouldPauseForManualReply(session, now = Date.now()) {
     Number.isFinite(last) && now >= last && now - last <= 24 * 60 * 60 * 1000;
 }
 
+export function manualPauseState(session,now=Date.now()){
+  if(session?.mode!=="human"||session?.data?.commercialActivated!==true)return null;
+  const until=Date.parse(session.data.manualPauseUntil||"");
+  return Number.isFinite(until)?(now<until?"paused":"expired"):null;
+}
+
 export function shouldHandleMessage({
   phone, messageType = "text", text = "", session = null,
   protectedPhones = "", allowGreeting = false, now = Date.now()
@@ -77,6 +83,7 @@ export function shouldHandleMessage({
   // Depois da transferência para Leonardo, só o comando de retomada
   // numa conversa comercial previamente ativa permite reabrir o robô.
   if (session?.mode === "human") {
+    if(manualPauseState(session,now))return recentlyActive;
     // Recover past personal contacts incorrectly tagged as human by app echoes.
     if (session?.data?.commercialActivated !== true)
       return messageType === "text" && isExplicitCommercialRequest(text);
