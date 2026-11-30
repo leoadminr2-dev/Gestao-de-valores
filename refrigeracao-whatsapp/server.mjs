@@ -7,7 +7,7 @@ import {appReplyPhones} from "./coexistence.mjs";
 import {verifyYCloudSignature,relevantYCloudEvent} from "./ycloud.mjs";
 import {createDashboard} from "./dashboard.mjs";
 import {createTechnicalMode} from "./technical-mode.mjs";
-import {allowsAI,contextualAnswer,commercialAudio,createHistory} from "./romeu-bridge.mjs";
+import {allowsAI,contextualAnswer,commercialAudio,createHistory,verifyCentral} from "./romeu-bridge.mjs";
 
 const DB_URL=process.env.DATABASE_URL||"";
 const APP_SECRET=process.env.WHATSAPP_APP_SECRET||"";
@@ -121,12 +121,12 @@ async function handleInbound(message){
   let move=advance(flowSession,{...incoming,technicalMode:active});
   // Speech never authorizes an order: preserve the previous stage and ask for typed confirmation.
   if(incoming.fromAudio&&move.order)move={...flowSession,reply:"🎙️ Entendi seu áudio. Para confirmar o pedido, envie CONFIRMAR por escrito."};
-  if(unifiedEnabled()&&allowsAI(incoming,flowSession,move)){
+  if(unifiedEnabled()&&move.reply){
    try{
     // Savepoint keeps deterministic fallback usable even if the history query fails.
     await db.query("SAVEPOINT romeu_context");
     const turns=await history.recent(phone,db);
-    const contextual=await contextualAnswer(process.env,incoming.text,turns);
+    const contextual=allowsAI(incoming,flowSession,move)?await contextualAnswer(process.env,incoming.text,turns):null;
     if(contextual)move={...move,reply:contextual+"\n\n"+move.reply};
     await db.query("RELEASE SAVEPOINT romeu_context");
    }catch{
@@ -154,6 +154,8 @@ async function handleInbound(message){
    reply=closingMessage(protocol);
   }
   await db.query("UPDATE wa_sessions SET stage=$2,mode=$3,data=$4,last_message_at=now(),updated_at=now() WHERE phone=$1",[phone,move.stage,persistedMode,JSON.stringify(persistedData)]);
+  if(reply&&unifiedEnabled()&&flowSession.data?.saudacaoEnviada!==true&&move.data?.saudacaoEnviada===true)
+   reply+="\n\nUsamos o histórico do atendimento e inteligência artificial para ajudar você. Saiba mais: https://leonardo-refrigeracao-whatsapp.onrender.com/privacidade";
   if(reply)await db.query("INSERT INTO wa_outbound (incoming_message_id,phone,message) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",[messageId,phone,reply]);
   if(unifiedEnabled()&&(incoming.text||reply)){
    await db.query("SAVEPOINT romeu_history");
@@ -375,6 +377,10 @@ const server=http.createServer(async(req,res)=>{
  try{
   const url=new URL(req.url||"/","http://localhost");
   if(await dashboard(req,res,url))return;
+  if(req.method==="GET"&&url.pathname==="/privacidade"){
+   res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff","content-security-policy":"default-src 'none'; frame-ancestors 'none'"});
+   return res.end("<!doctype html><html lang='pt-BR'><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'><title>Privacidade do Romeu</title><main><h1>Privacidade — Leonardo Moreira Refrigeração</h1><p>O Romeu usa seu número e mensagens para atender, organizar solicitações e evitar respostas duplicadas. O histórico comercial é separado por cliente; não dá acesso a informações particulares do responsável.</p><p>Para dúvidas gerais, trechos recentes da conversa podem ser processados pela Groq (inteligência artificial). Áudios compatíveis são transcritos localmente no servidor Romeu. O WhatsApp, a YCloud, o Render e o banco de dados integram a operação; os prestadores podem processar dados fora do Brasil.</p><p>O contexto de respostas consulta até seis registros recentes dos últimos 30 dias; outros registros de atendimento podem permanecer para organização e cumprimento de obrigações. Evite enviar senhas, dados bancários ou documentos desnecessários. Você pode solicitar atendimento humano, acesso, correção ou exclusão de dados pelo próprio WhatsApp comercial, sujeito às obrigações de conservação aplicáveis.</p></main></html>");
+  }
   if(req.method==="GET"&&url.pathname==="/healthz"){
    return json(res,200,{service:"leonardo-refrigeracao-whatsapp",status:metaReady?"configured":"awaiting_meta_onboarding",database:DB_URL?"configured":"missing",wix:WIX_CLIENT_ID?"configured":"missing",graphApi:API_VERSION,romeuUnified:unifiedEnabled(),yCloud:ycloudReady?(YCLOUD_TEST_MODE?"test_mode":"enabled"):YCLOUD_WEBHOOK_SECRET?"paused":"awaiting_webhook_secret"});
   }
@@ -444,6 +450,18 @@ const server=http.createServer(async(req,res)=>{
  }
 });
 server.listen(PORT,"0.0.0.0",()=>{console.log("Refrigeracao WhatsApp webhook initialized on port "+PORT+"; "+(metaReady?"META_CONFIGURED":"AWAITING_META"));console.log("YCloud readiness: secret="+Boolean(YCLOUD_WEBHOOK_SECRET)+" apiKey="+Boolean(YCLOUD_API_KEY)+" sender="+Boolean(YCLOUD_SENDER_NUMBER)+" autoReply="+YCLOUD_AUTOREPLY_ENABLED+" testMode="+YCLOUD_TEST_MODE+" privateFilter="+Boolean(WHATSAPP_PRIVATE_PHONES));});
+// Synthetic diagnostics never send WhatsApp messages or customer data.
+if(unifiedEnabled())setTimeout(async()=>{
+ try{
+  const status=await verifyCentral(process.env);
+  await history.recent("__romeu_synthetic_health__");
+  console.log("ROMEU unified health: central="+status.connected+" ai="+status.ai+" audio="+status.audio+" history=true");
+  if(process.env.ROMEU_UNIFIED_SMOKE_TEST==="true"&&status.ai){
+   const result=await contextualAnswer(process.env,"Como funciona a higienização de ar-condicionado?",[{prompt:"Quero saber sobre limpeza de split",answer:"Podemos explicar o serviço."}]);
+   console.log("ROMEU unified synthetic model: "+(result?"PASS":"NO_SAFE_ANSWER"));
+  }
+ }catch(e){console.warn("ROMEU unified health: FAIL "+String(e?.code||e?.message||"unknown").slice(0,80));}
+},2000).unref();
 // Conservar cotas gratuitas: sem sondagens ao banco antes do vínculo oficial Meta.
 // Durante operação, a fila é acionada a cada mensagem recebida e sondada a cada 10 min.
 if(metaReady||ycloudReady){
