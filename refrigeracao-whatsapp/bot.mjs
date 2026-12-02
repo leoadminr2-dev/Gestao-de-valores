@@ -127,7 +127,7 @@ export function price(text, selected="") {
   if(/instalac/.test(t) || /instalac/.test(s))
     return "A instalação de ar-condicionado começa em R$ 650,00 de mão de obra, sujeita à avaliação da infraestrutura.";
   if(/limpeza|higieniza/.test(t) || /limpeza|higieniza/.test(s))
-    return "A limpeza de ar-condicionado começa em R$ 280,00, dependendo do aparelho e das condições de acesso.";
+    return "A higienização padrão de ar-condicionado split ou de janela custa R$ 280,00 por aparelho; condições especiais de acesso exigem avaliação.";
   if(/geladeira|freezer/.test(t) || /geladeira|freezer/.test(s))
     return "O atendimento de manutenção de geladeira começa em R$ 280,00 e depende do diagnóstico. Freezers e outros casos exigem avaliação.";
   return "Os valores dependem do serviço e das condições do equipamento. Diga se procura instalação, limpeza, manutenção ou contrato para eu orientar melhor.";
@@ -316,7 +316,7 @@ function quote(data) {
     return ["❄️ *Instalação padrão de split*","Trabalhamos com instalação profissional, prezando pela segurança, eficiência e durabilidade do equipamento.","🔧 *Procedimentos inclusos:*","📍 Posicionamento e fixação das unidades interna e externa.","🔩 Interligação das tubulações frigoríficas.","⚡ Interligação elétrica entre as unidades.","💧 Instalação e teste do dreno.","🛡️ Teste de estanqueidade com nitrogênio para verificar possíveis vazamentos.","🔬 Processo de vácuo abaixo de 500 microns para remover ar e umidade do sistema. Carga de refrigerante por balança quando necessária.","🌡️ Teste de funcionamento e conferência final.","━━━━━━━━━━━━━━━━","💰 *Investimento*","*Mão de obra estimada · R$ 650,00 por aparelho*","📦 O cliente fornece o aparelho e os materiais. Podemos também orçar o fornecimento dos materiais.","🛠️ Acesso especial e adequação elétrica exigem avaliação separada.",PAYMENT_METHODS].join("\n\n");
   if (data.servico.startsWith("Limpeza") && /acesso dificil|dificil acesso|fachada|andaime|rapel|nao (?:e |tem )?(?:de )?facil acesso/.test(detail)) return null;
   if (data.servico.startsWith("Limpeza") && /janela|split/.test(detail)) {
-    const unit=/janela/.test(detail)?"R$ 250,00":/\b9\s*(mil|k|[., ]?000)\b/.test(detail)?"R$ 280,00":"";
+    const unit="R$ 280,00";
     if (unit) return "❄️ *Higienização profunda de ar-condicionado*\n\n"+cleaningProcedure(detail)+"\n\n━━━━━━━━━━━━━━━━\n\n💰 *Investimento · "+unit+" por aparelho*\n\n"+PAYMENT_METHODS;
   }
   return null;

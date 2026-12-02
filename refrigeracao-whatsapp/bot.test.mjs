@@ -300,9 +300,9 @@ test("limpeza de janela, correção do endereço e confirmação única",()=>{
  let r=empty;
  const send=text=>r=advance(r,{text});
  send("Quanto custa a lavagem de ar de janela?");assert.doesNotMatch(r.reply,/R\$/);
- send("Sim, fácil acesso");assert.match(r.reply,/250,00/);
+ send("Sim, fácil acesso");assert.match(r.reply,/280,00/);
  send("Pode marcar");send("Ana");send("Centro");send("Rua A, 24, Centro, Rio");send("corrigir");send("endereço");send("Rua B, 18, Penha, Rio");
- assert.match(r.reply,/Rua B/);send("SIM");assert.match(r.order.orcamento,/250,00/);
+ assert.match(r.reply,/Rua B/);send("SIM");assert.match(r.order.orcamento,/280,00/);
  send("SIM");assert.equal(r.order,undefined);
 });
 
@@ -337,7 +337,7 @@ test("orçamento com bairro; rua e número somente depois do aceite",()=>{
  let r=empty;
  const send=text=>r=advance(r,{text});
  send("Quero limpar meu ar de janela");assert.match(r.reply,/acesso/);
- send("Sim");assert.match(r.reply,/250,00/);
+ send("Sim");assert.match(r.reply,/280,00/);
  assert.equal(r.data.endereco,undefined);
  assert.equal(advance(r,{text:"Não"}).stage,"encerrado");
  send("SIM");send("Ana");assert.match(r.reply,/bairro/);
@@ -465,4 +465,9 @@ test("RH não é manutenção de aparelho",()=>{
 });
 test("múltiplos serviços são mantidos para proposta conjunta",()=>{
  const r=advance(empty,{text:"Quero desinstalar um ar condicionado, instalar em outra residência e avaliar uma geladeira"});assert.equal(r.stage,"multiplos_servicos");assert.equal(r.order,undefined);assert.match(r.reply,/mais de um serviço/);
+});
+
+
+test("tarifa vigente: higienização split e janela R$ 280 por aparelho",()=>{
+ for(const equipamento of ["Ar de janela","Split 9000 BTUs","Split 12000 BTUs"]){const r=advance({stage:"necessidade",mode:"bot",data:{guided:true,servico:"Limpeza profunda e higienização",cliente:"Teste",bairro:"Penha"}},{text:equipamento});assert.match(r.reply,/R\$ 280,00 por aparelho/);assert.doesNotMatch(r.reply,/250,00/);}
 });
