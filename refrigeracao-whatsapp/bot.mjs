@@ -127,7 +127,7 @@ export function price(text, selected="") {
   if(/instalac/.test(t) || /instalac/.test(s))
     return "A instalação de ar-condicionado começa em R$ 650,00 de mão de obra, sujeita à avaliação da infraestrutura.";
   if(/limpeza|higieniza/.test(t) || /limpeza|higieniza/.test(s))
-    return "A higienização padrão de ar-condicionado split ou de janela custa R$ 280,00 por aparelho; condições especiais de acesso exigem avaliação.";
+    return "A higienização padrão de split ou janela custa R$ 280,00 para uma unidade, ou R$ 250,00 por aparelho quando são dois ou mais na mesma residência; condições especiais de acesso exigem avaliação.";
   if(/geladeira|freezer/.test(t) || /geladeira|freezer/.test(s))
     return "O atendimento de manutenção de geladeira começa em R$ 280,00 e depende do diagnóstico. Freezers e outros casos exigem avaliação.";
   return "Os valores dependem do serviço e das condições do equipamento. Diga se procura instalação, limpeza, manutenção ou contrato para eu orientar melhor.";
@@ -306,6 +306,20 @@ function beginService(data,raw,service,greet) {
   return {stage:nextStage,mode:"bot",data:info,reply:[introduction,opening,prompt].filter(Boolean).join("\n\n")};
 }
 
+function cleaningQuantity(value) {
+  const t=norm(value);
+  const words={um:1,uma:1,dois:2,duas:2,tres:3,quatro:4,cinco:5,seis:6,sete:7,oito:8,nove:9,dez:10};
+  const match=t.match(/\b(\d{1,2}|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\s*(?:x\s*)?(?:aparelhos?|unidades?|splits?|ares?[- ]condicionados?|ares?\s+de janela)\b/);
+  const bare=t.match(/^(\d{1,2}|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)[.! ]*$/);
+  const key=(match||bare)?.[1];
+  return key?(words[key]||Number(key)):0;
+}
+function cleaningSameResidence(value) {
+  const t=norm(value);
+  if(/\b(?:casas|residencias|enderecos|locais)\s+(?:diferentes|distintos|separados)|\b(?:outra casa|outro endereco|cada casa|cada residencia)\b/.test(t))return false;
+  if(/\b(?:mesma casa|mesma residencia|mesmo endereco|mesmo apartamento|mesmo imovel)\b/.test(t))return true;
+  return null;
+}
 function quote(data) {
   const detail=norm(data.equipamento);
   if (data.servico.startsWith("Manutenção"))
@@ -316,8 +330,11 @@ function quote(data) {
     return ["❄️ *Instalação padrão de split*","Trabalhamos com instalação profissional, prezando pela segurança, eficiência e durabilidade do equipamento.","🔧 *Procedimentos inclusos:*","📍 Posicionamento e fixação das unidades interna e externa.","🔩 Interligação das tubulações frigoríficas.","⚡ Interligação elétrica entre as unidades.","💧 Instalação e teste do dreno.","🛡️ Teste de estanqueidade com nitrogênio para verificar possíveis vazamentos.","🔬 Processo de vácuo abaixo de 500 microns para remover ar e umidade do sistema. Carga de refrigerante por balança quando necessária.","🌡️ Teste de funcionamento e conferência final.","━━━━━━━━━━━━━━━━","💰 *Investimento*","*Mão de obra · a partir de R$ 650,00 por aparelho*","📦 O cliente fornece o aparelho e os materiais. Podemos também orçar o fornecimento dos materiais.","🛠️ Acesso especial e adequação elétrica exigem avaliação separada.",PAYMENT_METHODS].join("\n\n");
   if (data.servico.startsWith("Limpeza") && /acesso dificil|dificil acesso|fachada|andaime|rapel|nao (?:e |tem )?(?:de )?facil acesso/.test(detail)) return null;
   if (data.servico.startsWith("Limpeza") && /janela|split/.test(detail)) {
-    const unit="R$ 280,00";
-    if (unit) return "❄️ *Higienização profunda de ar-condicionado*\n\n"+cleaningProcedure(detail)+"\n\n━━━━━━━━━━━━━━━━\n\n💰 *Investimento · "+unit+" por aparelho*\n\n"+PAYMENT_METHODS;
+    const count=data.limpezaQuantidade||1;
+    const cents=count>1 && data.limpezaMesmoEndereco===true?250:280;
+    const unit="R$ "+cents+",00";
+    const total=count>1?"\n\nQuantidade: "+count+" aparelhos · Total: R$ "+(count*cents).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2}):"";
+    if (unit) return "❄️ *Higienização profunda de ar-condicionado*\n\n"+cleaningProcedure(detail)+"\n\n━━━━━━━━━━━━━━━━\n\n💰 *Investimento · "+unit+" por aparelho*"+total+"\n\n"+PAYMENT_METHODS;
   }
   return null;
 }
@@ -420,7 +437,12 @@ function guidedStep(stage,data,raw,t) {
     return next("revisao_guiada",guidedReview(data));
   }
   if(stage==="necessidade"){
-    if(data.triagemDireta && data.servico?.startsWith("Limpeza") && /janela/.test(norm(data.relato)) && !marketIntent(t)){
+    if(data.limpezaAguardandoEndereco){
+      const same=cleaningSameResidence(raw)??(/^(sim|isso|correto)[.! ]*$/.test(t)?true:/^(nao|negativo)[.! ]*$/.test(t)?false:null);
+      if(same===null)return next(stage,"Os aparelhos ficam na mesma residência? Pode responder sim ou não.");
+      data.limpezaMesmoEndereco=same;
+      delete data.limpezaAguardandoEndereco;
+    } else if(data.triagemDireta && data.servico?.startsWith("Limpeza") && /janela/.test(norm(data.relato)) && !marketIntent(t)){
       const access=norm(data.relato+" "+raw);
       const difficult=/fachada|andaime|rapel|dificil|complicado|sem acesso|nao sei|nao tenho certeza|nao.*facil/.test(access) || /^(nao|negativo)[.! ]*$/.test(t);
       if(difficult)data.acessoAvaliar=true;
@@ -447,6 +469,16 @@ function guidedStep(stage,data,raw,t) {
       return next(stage,"O que acontece quando você liga o aparelho? Se ainda não souber, pode responder “preciso de avaliação”.");
     }
     if(data.triagemDireta && data.servico.startsWith("Limpeza") && /^(nao|dificil)[.! ]*$/.test(t))data.relato=history+" · acesso difícil";
+    if(data.servico.startsWith("Limpeza") && /split|janela/.test(norm(history))){
+      const count=cleaningQuantity(raw)||cleaningQuantity(data.relato)||data.limpezaQuantidade||1;
+      data.limpezaQuantidade=count;
+      const same=cleaningSameResidence(raw)??cleaningSameResidence(history);
+      if(same!==null)data.limpezaMesmoEndereco=same;
+      if(count>1 && data.limpezaMesmoEndereco==null){
+        data.limpezaAguardandoEndereco=true;
+        return next(stage,"São "+count+" aparelhos na mesma residência? Nessa condição, o valor é R$ 250,00 por aparelho. Em residências diferentes, a tarifa individual é R$ 280,00.");
+      }
+    }
     data.equipamento=data.relato;
     const unresolvedAccess=data.triagemDireta && data.servico.startsWith("Instalação") && elevated(norm(history)) && !/varanda|sacada|terreo|facil acesso|acesso (facil|simples)/.test(norm(history));
     const estimate=data.acessoAvaliar || unresolvedAccess?null:quote(data);
