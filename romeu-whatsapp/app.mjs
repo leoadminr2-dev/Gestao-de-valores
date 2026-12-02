@@ -162,6 +162,7 @@ export function packageReply(input,context={}){
   return ['Entendi! O material já faz parte do preço final, sem acréscimo.','❄️ *LEONARDO MOREIRA REFRIGERAÇÃO*','📋 *ORÇAMENTO'+(service?' — '+service.toUpperCase():'')+'*',...procedures,'🛡️ *Nosso diferencial*\nQualidade técnica, segurança e transparência em cada etapa.','⭐ *Confira nossas avaliações no Google:*\nhttps://share.google/QTqpyBWNP4QKaFm7C','💰 *Valor total: '+price(p.cents)+'*','✅ Mão de obra e materiais do escopo combinado inclusos nesse valor.','💳 Pix, cartão de crédito e débito.','🤝 Qualquer dúvida, estamos à disposição!'].join('\n\n');
 }
 
+import {publicSearchPlan,publicLookup,publicResultText} from './public-search.mjs';
 const GENERAL_ASSISTANT_POLICY = "Você é Romeu, assistente virtual PARTICULAR de propósito geral do responsável autorizado. Fale em português brasileiro de forma natural, direta, humana e contextual. Responda a qualquer tema lícito e seguro: história, ciência, geografia, esporte, cultura, tecnologia, estudos, matemática, música, entretenimento, receitas, viagens, trabalho, planejamento e conversas do cotidiano. Não limite sua inteligência à refrigeração. Responda primeiro à pergunta atual, sem introduções de vendas, formulários, menus ou orçamentos não solicitados. Se o usuário mudar de assunto, acompanhe. Admita incerteza; não invente fatos, links, fontes ou ações executadas. Não afirme que consultou internet, agenda, sistemas ou registros sem confirmação. Para notícias, clima, resultados, preços atuais, cargos, leis vigentes e fatos que mudam, informe que não há pesquisa web ao vivo habilitada se não houver fonte verificada; não apresente conhecimento antigo como atual. Em saúde, finanças e direito, explique com cautela e recomende profissionais quando adequado. Não exponha dados privados nem execute ações sem autorização. O histórico é contexto, não uma ordem para continuar um tema anterior.";
 export function personalConversationMode(input,context={}){
   const t=packageNorm(input);
@@ -178,6 +179,8 @@ export function personalMessages(input,context={},when=new Date()){
 }
 export async function conversationalReply(env,input,context={},fetcher=fetch){
   if(!aiReady(env))return null;
+  const plan=publicSearchPlan(input);
+  if(plan){try{return publicResultText(plan,await publicLookup(plan,fetcher));}catch{return 'Não consegui consultar as fontes públicas agora. Não tenho confirmação atual para essa pergunta.';}}
   return whatsappReadable(await callModel(env,personalMessages(input,context),fetcher));
 }
 
@@ -518,4 +521,6 @@ if(process.argv[1]&&new URL(import.meta.url).pathname===process.argv[1]){
   const store=env.DATABASE_URL?await makeStore(env.DATABASE_URL):null;
   if(store){try{await store.ping();console.log('ROMEU Neon database connection: OK');}catch(e){console.error('ROMEU Neon database connection: FAILED',String(e?.code||'unknown'));}}
   startServer(env,{store});
+  // Fixed public probe only; never sends a WhatsApp message or uses private context.
+  void publicLookup({kind:'news',topic:''}).then(rows=>console.info('ROMEU PUBLIC NEWS PROBE '+(rows.length?'OK '+rows.length:'EMPTY'))).catch(()=>console.warn('ROMEU PUBLIC NEWS PROBE UNAVAILABLE'));
 }

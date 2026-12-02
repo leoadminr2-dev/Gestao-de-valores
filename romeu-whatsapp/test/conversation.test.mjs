@@ -13,7 +13,7 @@ test('explicit learning and audio confirmation',()=>{
 });
 test('provider disabled without opt-in and secret never enters prompt',async()=>{
  assert.equal(await conversationalReply({...env,ROMEU_AI_ENABLED:'false'},'oi',{},()=>{throw Error('must not call')}),null);
- const answer=await conversationalReply(env,'qual o preço?',{memories:['janela R$280']},async(url,options)=>{
+ const answer=await conversationalReply(env,'qual o preço da limpeza de janela?',{memories:['janela R$280']},async(url,options)=>{
   assert.equal(url,'https://api.groq.com/openai/v1/chat/completions');
   assert.equal(options.headers.authorization,'Bearer mock-key');
   assert.ok(!options.body.includes('mock-key'));assert.ok(options.body.includes('janela R$280'));
