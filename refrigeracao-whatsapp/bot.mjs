@@ -127,7 +127,7 @@ export function price(text, selected="") {
   if(/instalac/.test(t) || /instalac/.test(s))
     return "A instalação de ar-condicionado começa em R$ 650,00 de mão de obra, sujeita à avaliação da infraestrutura.";
   if(/limpeza|higieniza/.test(t) || /limpeza|higieniza/.test(s))
-    return "A higienização padrão de split ou janela custa R$ 280,00 para uma unidade, ou R$ 250,00 por aparelho quando são dois ou mais na mesma residência; condições especiais de acesso exigem avaliação.";
+    return "A higienização padrão de split ou janela custa R$ 280,00 por aparelho para uma ou duas unidades, ou R$ 250,00 por aparelho quando são três ou mais na mesma residência; condições especiais de acesso exigem avaliação.";
   if(/geladeira|freezer/.test(t) || /geladeira|freezer/.test(s))
     return "O atendimento de manutenção de geladeira começa em R$ 280,00 e depende do diagnóstico. Freezers e outros casos exigem avaliação.";
   return "Os valores dependem do serviço e das condições do equipamento. Diga se procura instalação, limpeza, manutenção ou contrato para eu orientar melhor.";
@@ -331,7 +331,7 @@ function quote(data) {
   if (data.servico.startsWith("Limpeza") && /acesso dificil|dificil acesso|fachada|andaime|rapel|nao (?:e |tem )?(?:de )?facil acesso/.test(detail)) return null;
   if (data.servico.startsWith("Limpeza") && /janela|split/.test(detail)) {
     const count=data.limpezaQuantidade||1;
-    const cents=count>1 && data.limpezaMesmoEndereco===true?250:280;
+    const cents=count>=3 && data.limpezaMesmoEndereco===true?250:280;
     const unit="R$ "+cents+",00";
     const total=count>1?"\n\nQuantidade: "+count+" aparelhos · Total: R$ "+(count*cents).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2}):"";
     if (unit) return "❄️ *Higienização profunda de ar-condicionado*\n\n"+cleaningProcedure(detail)+"\n\n━━━━━━━━━━━━━━━━\n\n💰 *Investimento · "+unit+" por aparelho*"+total+"\n\n"+PAYMENT_METHODS;
@@ -474,7 +474,7 @@ function guidedStep(stage,data,raw,t) {
       data.limpezaQuantidade=count;
       const same=cleaningSameResidence(raw)??cleaningSameResidence(history);
       if(same!==null)data.limpezaMesmoEndereco=same;
-      if(count>1 && data.limpezaMesmoEndereco==null){
+      if(count>=3 && data.limpezaMesmoEndereco==null){
         data.limpezaAguardandoEndereco=true;
         return next(stage,"São "+count+" aparelhos na mesma residência? Nessa condição, o valor é R$ 250,00 por aparelho. Em residências diferentes, a tarifa individual é R$ 280,00.");
       }
