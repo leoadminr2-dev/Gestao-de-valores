@@ -213,7 +213,7 @@ function explainService(service) {
   if (service==="Instalação elétrica para ar-condicionado")
     return "Avaliamos o quadro, a alimentação elétrica, o trajeto e as proteções exigidas pelo aparelho antes de propor a adequação. O orçamento elétrico é separado do de instalação do ar.";
   if (service?.startsWith("Instalação"))
-    return "Antes de orçar, conferimos o aparelho, a parte elétrica e o acesso. Na instalação de split, realizamos teste de estanqueidade, vácuo e teste de funcionamento.";
+    return "Antes de orçar, conferimos o aparelho, a parte elétrica e o acesso. Na instalação de split, realizamos teste de estanqueidade com nitrogênio, vácuo abaixo de 500 microns, carga por balança quando necessária e teste de funcionamento.";
   if (service?.startsWith("Limpeza"))
     return cleaningProcedure();
   if (service?.startsWith("Manutenção"))
@@ -313,7 +313,7 @@ function quote(data) {
   if (data.servico==="Instalação de ventilador de teto" || data.servico==="Instalação elétrica para ar-condicionado") return null;
   if (data.servico.startsWith("Instalação") && /fachada|andaime|rapel|precis[ao] (?:puxar|instalar) (?:o )?220/.test(detail)) return null;
   if (data.servico.startsWith("Instalação") && /split/.test(detail))
-    return ["❄️ *Instalação padrão de split*","Trabalhamos com instalação profissional, prezando pela segurança, eficiência e durabilidade do equipamento.","🔧 *Procedimentos inclusos:*","📍 Posicionamento e fixação das unidades interna e externa.","🔩 Interligação das tubulações frigoríficas.","⚡ Interligação elétrica entre as unidades.","💧 Instalação e teste do dreno.","🛡️ Teste de estanqueidade para verificar possíveis vazamentos.","🔬 Processo de vácuo para remover ar e umidade do sistema.","🌡️ Teste de funcionamento e conferência final.","━━━━━━━━━━━━━━━━","💰 *Investimento*","*Mão de obra estimada · R$ 650,00 por aparelho*","📦 O cliente fornece o aparelho e os materiais. Podemos também orçar o fornecimento dos materiais.","🛠️ Acesso especial e adequação elétrica exigem avaliação separada.",PAYMENT_METHODS].join("\n\n");
+    return ["❄️ *Instalação padrão de split*","Trabalhamos com instalação profissional, prezando pela segurança, eficiência e durabilidade do equipamento.","🔧 *Procedimentos inclusos:*","📍 Posicionamento e fixação das unidades interna e externa.","🔩 Interligação das tubulações frigoríficas.","⚡ Interligação elétrica entre as unidades.","💧 Instalação e teste do dreno.","🛡️ Teste de estanqueidade com nitrogênio para verificar possíveis vazamentos.","🔬 Processo de vácuo abaixo de 500 microns para remover ar e umidade do sistema. Carga de refrigerante por balança quando necessária.","🌡️ Teste de funcionamento e conferência final.","━━━━━━━━━━━━━━━━","💰 *Investimento*","*Mão de obra estimada · R$ 650,00 por aparelho*","📦 O cliente fornece o aparelho e os materiais. Podemos também orçar o fornecimento dos materiais.","🛠️ Acesso especial e adequação elétrica exigem avaliação separada.",PAYMENT_METHODS].join("\n\n");
   if (data.servico.startsWith("Limpeza") && /acesso dificil|dificil acesso|fachada|andaime|rapel|nao (?:e |tem )?(?:de )?facil acesso/.test(detail)) return null;
   if (data.servico.startsWith("Limpeza") && /janela|split/.test(detail)) {
     const unit=/janela/.test(detail)?"R$ 250,00":/\b9\s*(mil|k|[., ]?000)\b/.test(detail)?"R$ 280,00":"";
@@ -510,6 +510,30 @@ function advanceCore(session, incoming) {
   if(/cheiro de queimado|fumaca|faisca|choque eletrico|principio de incendio|cheiro (?:forte )?de gas|vazamento de gas|r600a.*vazando/.test(t))
     return {stage,mode:"human",data,reply:"⚠️ *Prioridade: segurança.* Pare de utilizar o equipamento. Se houver suspeita de vazamento de gás refrigerante, afaste fontes de chama e evite acionar interruptores próximos. Se for seguro, interrompa a alimentação elétrica; em caso de fumaça, fogo ou risco imediato, acione a emergência. Não tente abrir ou reparar o aparelho. Vou direcionar seu relato ao Leonardo."};
   if (COMPARISON_INTENT.test(t)) return {stage,mode,data,reply:COMPARISON_REPLY};
+  // Conversational intent takes precedence over menu routing, without authorizing an order.
+  if (/\b(?:recursos humanos|analista d[eo] rh|vagas? (?:de |para )?(?:emprego|manutencao|trabalho)|recrutamento|processo seletivo|entrevista de emprego)\b/.test(t)) {
+    return {stage:"outro_assunto",mode:"human",data:{...data,duvidaCliente:raw},reply:"Entendi! Seu contato é profissional, sobre oportunidades de trabalho. Vou deixar sua mensagem com Leonardo para ele conversar diretamente com você. Obrigado pelo contato!"};
+  }
+  if (/\b(?:acima d[ae] expectativa|fora d[eo] (?:meu )?orcamento|muito caro|muito cara|valor (?:esta |ficou )?(?:alto|elevado)|preco (?:esta |ficou )?(?:alto|elevado|caro)|mais caro do que)\b/.test(t)) {
+    return {stage,mode:"human",data:{...data,duvidaOrcamento:raw},reply:COMPARISON_REPLY+"\n\nLeonardo pode avaliar as condições do serviço e conferir se existe uma alternativa adequada, sem comprometer a qualidade. Não vou prometer desconto sem avaliação."};
+  }
+  const equipmentAdvice = /\b(?:qual|melhor|alguma|que)\s+(?:a\s+)?marca\b|\b(?:marca|modelo)\s+(?:que\s+)?(?:voce |vc |voces )?(?:indica|recomenda)|\b(?:indica|recomenda)(?:r|cao)?\b.*\b(?:ar condicionado|split|marca|modelo)\b/.test(t);
+  const thirdPartyPurchase = /\b(?:ela|ele|[a-z]{3,})\s+(?:vai|quer|pretende|esta querendo)\s+comprar\b.*\b(?:ar condicionado|split)\b/.test(t) && !/\b(?:eu|quero comprar de voces)\b/.test(t);
+  if (equipmentAdvice || thirdPartyPurchase || (stage==="orientacao_compra" && !/\b(?:instalar|instalacao|limpeza|higienizacao|conserto|manutencao|agendar)\b/.test(t))) {
+    const relato=[data.relato,raw].filter(Boolean).join(" ").slice(-1000);
+    const model=/\b(?:midea|gree|lg|samsung|daikin|springer|elgin|hisense|agratto|inverter|btus?)\b/.test(t);
+    const reply=model?"Recebi a referência do aparelho. Antes de comprar, precisamos conferir se a capacidade, a tensão e as dimensões são adequadas ao ambiente e à instalação. Qual é o tamanho aproximado do quarto em m² e ele recebe sol direto?":"Posso ajudar na escolha! Avaliamos a capacidade em BTUs, tecnologia inverter, eficiência energética, assistência técnica e tensão disponível, além da marca. Qual é o tamanho aproximado do ambiente em m² e ele recebe sol direto?";
+    return {stage:"orientacao_compra",mode:"bot",data:{...data,relato,guided:false},reply};
+  }
+  const multipleServices = /\b(?:desinstal\w*|retir\w*|remov\w*)\b/.test(t) && /\b(?:reinstal\w*|instal\w*|mudanc\w*)\b/.test(t) || /\b(?:instal\w*|desinstal\w*|higieniz\w*|limpez\w*)\b/.test(t) && /\b(?:geladeira|freezer|lavadora|maquina de lavar)\b/.test(t);
+  if (multipleServices) {
+    const relato=[data.relato,raw].filter(Boolean).join(" ").slice(-1200);
+    return {stage:"multiplos_servicos",mode:"bot",data:{...data,relato,guided:false},reply:"Entendi que você precisa de mais de um serviço. Vou considerar todos os itens separadamente para que nenhum fique de fora. Para retirada e instalação, avaliamos recolhimento do refrigerante quando aplicável, tubulação, estanqueidade com nitrogênio, vácuo abaixo de 500 microns e testes. Para manutenção de outro aparelho, avaliamos o defeito antes de orçar. Quais são os bairros dos atendimentos e a capacidade do ar-condicionado, se souber?"};
+  }
+  if(stage==="multiplos_servicos"){
+    return {stage,mode:"human",data:{...data,relato:[data.relato,raw].filter(Boolean).join(" ").slice(-1600)},reply:"Obrigado pelas informações! Vou deixar o conjunto de serviços e os detalhes que você enviou com Leonardo para preparar uma proposta completa, discriminando mão de obra, materiais e total. Não vou fechar valores ou horários sem essa avaliação."};
+  }
+
   const intake=["menu","encerrado","assunto","nome","bairro_inicial","necessidade","mercado","eletro_escolha"].includes(stage);
   const supplied=intake?contactDetails(raw):{};
   Object.assign(data,supplied);
@@ -559,7 +583,7 @@ function advanceCore(session, incoming) {
     if(incoming.type==="image")data.fotos=Math.min(20,Number(data.fotos||0)+1);
     const repeat={nome:nameQuestion,bairro_inicial:neighborhoodQuestion,necessidade:serviceQuestion,bairro:"Em qual bairro fica o atendimento?"};
     const prompt=repeat[stage] || (stage==="menu"?"Conte também o que está acontecendo com o equipamento.":"Podemos continuar com as informações do atendimento.");
-    return {stage,mode,data,reply:(incoming.type==="image"?"📷 Foto":"🎥 Vídeo")+" recebido! Leonardo poderá visualizar na conversa. "+prompt};
+    return {stage,mode,data,reply:(incoming.type==="image"?"📷 Foto recebida!":"🎥 Vídeo recebido!")+" Leonardo poderá visualizar na conversa. "+prompt};
   }
   if(stage==="venda_valor"){
     const aCombinar=/^(a combinar|a negociar|nao sei|sem valor definido|prefiro conversar)$/.test(t);
@@ -736,6 +760,16 @@ export function advance(session,incoming) {
     result=data.cliente?{stage:"assunto",mode:"bot",data,reply:"Prazer, "+data.cliente.split(" ")[0]+"! 😊 Como posso ajudar você hoje?"}:{stage:"tecnico_nome",mode:"bot",data,reply:"😊 Como posso chamar você? Pode também me contar o que precisa hoje."};
   }else{
     result=advanceCore(stage==="tecnico_nome"?{...session,stage:"menu"}:session,incoming);
+  }
+  // Reject invalid reviews and confirmations before an order can leave the pure state machine.
+  if(result?.order || ["revisao_guiada","confirmar"].includes(result?.stage)){
+    const d=result.order || result.data || {};
+    const valid=v=>typeof v==="string" && v.trim() && !/^(undefined|null|a definir)$/i.test(v.trim());
+    const guided=d.guided===true || result.stage==="revisao_guiada" || stage==="revisao_guiada";
+    if(!valid(d.cliente)||!valid(d.servico)||!valid(d.equipamento)||!valid(d.bairro)||(guided&&!valid(d.endereco))){
+      const missing=!valid(d.servico)?"qual serviço você precisa":!valid(d.equipamento)?"qual equipamento ou detalhe do atendimento":!valid(d.cliente)?"como posso chamar você":!valid(d.bairro)?"em qual bairro será o atendimento":"qual é o endereço completo";
+      result={stage:"pedido_incompleto",mode:"human",data:{...d},reply:"Ainda não registrei o pedido, pois faltam informações. Preciso confirmar "+missing+". Leonardo poderá conferir os dados antes de qualquer registro."};
+    }
   }
   if(typeof result?.reply!=="string" || !result.reply.trim())return result;
   const greeted=session?.data?.saudacaoEnviada===true;
