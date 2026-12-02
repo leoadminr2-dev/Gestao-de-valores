@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import {parse,reply,equal,signed,createHandler,sendToMeta,startServer} from '../app.mjs';
+import {parse,reply,equal,signed,createHandler,sendToMeta,startServer,personalMessages,personalConversationMode} from '../app.mjs';
 const env={META_VERIFY_TOKEN:'test-verify',META_APP_SECRET:'test-secret',META_PHONE_NUMBER_ID:'1234',META_ACCESS_TOKEN:'fake-token',AUTHORIZED_NUMBERS:'5521999888777',DATABASE_URL:'test-database',OUTBOUND_ENABLED:'true',MAX_MONTHLY_REPLIES:'800'};
 const url='https://example.test/webhook';
 const data=(phone='1234',from='5521999888777',id='wamid.1')=>({object:'whatsapp_business_account',entry:[{changes:[{value:{metadata:{phone_number_id:phone},messages:[{from,id,type:'text',text:{body:'tarefa pagar conta'}}]}}]}]});
@@ -124,4 +124,19 @@ test('saudação do proprietário não gera orçamento nem usa IA',async()=>{
   }
   assert.notEqual(parse('Bom dia Romeu, preciso de um orçamento').action,'greeting');
   assert.equal(parse('Obrigado Romeu').action,'acknowledgement');
+});
+
+test('assistente particular é generalista e não confunde perguntas com tarefas ou orçamentos',()=>{
+  for(const input of ['Quem foi Dom Pedro II?','Preciso saber como funciona a gravidade','Resumo da Segunda Guerra Mundial','Oi Romeu, como fazer um bolo?','Quais são as notícias de hoje?','Quem ganhou o jogo ontem?','Fazer um bolo de chocolate']){
+    assert.equal(parse(input).action,'unknown');
+    assert.equal(personalConversationMode(input),'general');
+    const messages=personalMessages(input,{memories:['informação privada de teste']},new Date('2026-12-02T11:00:00Z'));
+    assert.match(messages[0].content,/propósito geral/);
+    assert.doesNotMatch(messages[0].content,/TABELA HISTÓRICA/);
+    assert.doesNotMatch(messages[1].content,/informação privada de teste/);
+  }
+  assert.equal(personalConversationMode('Qual o valor da higienização de split?'),'business');
+  assert.match(personalMessages('Qual o valor da higienização de split?')[0].content,/três ou mais aparelhos/);
+  assert.equal(parse('tarefa pagar conta').action,'create');
+  assert.equal(parse('Bom dia Romeu').action,'greeting');
 });
