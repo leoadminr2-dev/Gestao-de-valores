@@ -68,9 +68,11 @@ test('vários itens e centavos',()=>{
   assert.match(reply(cmd),/Total: R\$\s760,00/);
 });
 test('referências de preço restritas ao serviço definido',()=>{
-  assert.match(reply(parse('Orçamento pra Ana: duas higienizações de split de 9.000 BTUs na mesma residência')),/500,00/);
+  assert.match(reply(parse('Orçamento pra Ana: duas higienizações de split de 9.000 BTUs na mesma residência')),/560,00/);
   assert.match(reply(parse('Orçamento para Ana: 1 limpeza de ar de janela')),/280,00/);
-  assert.equal(parse('Orçamento para Ana: 2 higienizações de split de 24.000 BTUs').action,'cleaningLocationClarify');
+  assert.match(reply(parse('Orçamento para Ana: 2 higienizações de split de 24.000 BTUs')),/560,00/);
+  assert.equal(parse('Orçamento para Ana: 3 higienizações de split de 24.000 BTUs').action,'cleaningLocationClarify');
+  assert.match(reply(parse('Orçamento para Ana: 3 higienizações de split em residências diferentes')),/840,00/);
   assert.match(reply(parse('Orçamento para Ana: 2 higienizações de split de 24.000 BTUs em residências diferentes')),/560,00/);
   assert.match(reply(parse('Orçamento para Ana: 3 higienizações de split na mesma residência')),/750,00/);
 });
@@ -86,7 +88,7 @@ test('orçamentos pessoais apresentam procedimentos, espaçamento e pagamentos s
   assert.ok(draft.indexOf('Teste de estanqueidade') < draft.indexOf('Total:'));
   const clean=reply(parse('Orçamento pra Ana: duas higienizações de split de 9.000 BTUs na mesma residência'));
   assert.match(clean,/Lavagem individual/);
-  assert.match(clean,/Subtotal preliminar: R\$\s500,00/);
+  assert.match(clean,/Subtotal preliminar: R\$\s560,00/);
   assert.match(clean,/PRÉ-ORÇAMENTO/);
   assert.match(clean,/90 dias/);
   assert.match(clean,/Nosso diferencial/);
