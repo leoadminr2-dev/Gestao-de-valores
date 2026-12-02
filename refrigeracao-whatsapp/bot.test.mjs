@@ -314,7 +314,7 @@ test("recusa e dúvida sobre preço não registram pedido",()=>{
  assert.equal(question.mode,"human");assert.equal(question.order,undefined);
 });
 test("serviço sem preço pede avaliação antes da conferência",()=>{
- const input={stage:"necessidade",mode:"bot",data:{guided:true,servico:"Instalação de ar-condicionado"}};
+ const input={stage:"necessidade",mode:"bot",data:{guided:true,servico:"Instalação de ar-condicionado",cliente:"Cliente teste",bairro:"Penha"}};
  const offer=advance(input,{text:"Ar de janela"});
  assert.match(offer.reply,/solicitação de avaliação/);
  const address=advance(offer,{text:"Sim"});assert.equal(address.stage,"endereco_final");
@@ -383,7 +383,7 @@ test("compra no fluxo guiado aproveita nome e bairro",()=>{
 
 
 test("aceite com correção exige nova conferência antes do registro",()=>{
- let r={stage:"aceite_orcamento",mode:"bot",data:{guided:true,endereco:"Rua A, 15, Penha, Rio"}};
+ let r={stage:"aceite_orcamento",mode:"bot",data:{guided:true,cliente:"Cliente teste",bairro:"Penha",servico:"Instalação de ar-condicionado",equipamento:"Split",endereco:"Rua A, 15, Penha, Rio"}};
  r=advance(r,{text:"Por mim pode marcar, mas o número da casa é 42"});
  assert.equal(r.stage,"revisao_guiada");assert.equal(r.order,undefined);assert.match(r.reply,/Rua A, 42/);
  r=advance(r,{text:"o número correto é 43"});assert.equal(r.order,undefined);assert.match(r.reply,/Rua A, 43/);
@@ -447,4 +447,22 @@ test("saudação e perguntas não chegam em sequência sem resposta",()=>{
  const segunda=advance(primeira,{text:"Marina",receivedAt:"2026-11-23T23:00:05Z"});
  assert.equal(segunda.stage,"bairro_inicial");
  assert.doesNotMatch(segunda.reply,/Boa noite!/);
+});
+
+
+test("pedido incompleto não pode ser registrado em nenhuma confirmação",()=>{
+ for(const [stage,text] of [["revisao_guiada","CONFIRMAR"],["confirmar","SIM"]]){
+  const r=advance({stage,mode:"bot",data:{guided:stage==="revisao_guiada"}},{text});
+  assert.equal(r.order,undefined);assert.equal(r.stage,"pedido_incompleto");assert.match(r.reply,/não registrei o pedido/);
+ }
+});
+test("orientação de compra não cria pedido vazio",()=>{
+ let r=advance(empty,{text:"Cliente vai comprar o ar condicionado"});
+ for(const text of ["Tem alguma marca que vc indica?","Midea Lite 9000 BTUs 220V","Ela quer comprar esse..."]){r=advance(r,{text});assert.equal(r.order,undefined);assert.doesNotMatch(r.reply,/undefined|CONFIRMAR/);}
+});
+test("RH não é manutenção de aparelho",()=>{
+ const r=advance(advance(empty,{text:"Olá"}),{text:"Sou analista do RH do grupo GPS"});assert.equal(r.mode,"human");assert.match(r.reply,/oportunidades de trabalho/);
+});
+test("múltiplos serviços são mantidos para proposta conjunta",()=>{
+ const r=advance(empty,{text:"Quero desinstalar um ar condicionado, instalar em outra residência e avaliar uma geladeira"});assert.equal(r.stage,"multiplos_servicos");assert.equal(r.order,undefined);assert.match(r.reply,/mais de um serviço/);
 });
