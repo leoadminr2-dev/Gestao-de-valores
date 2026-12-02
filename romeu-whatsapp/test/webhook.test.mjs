@@ -108,3 +108,20 @@ test('reparo de capilar com preço informado permanece preliminar e não presume
   assert.doesNotMatch(draft,/R-410A|1 kg|30 dias/);
   assert.ok(draft.indexOf('Nosso diferencial') < draft.indexOf('Subtotal preliminar'));
 });
+
+test('saudação do proprietário não gera orçamento nem usa IA',async()=>{
+  for(const input of ['Bom dia Romeu','Romeu, bom dia!','Boa tarde Romeu','Boa noite','Oi Romeu','Olá, tudo bem?','Tudo bem?']){
+    assert.equal(parse(input).action,'greeting');
+    const response=reply(parse(input));
+    assert.doesNotMatch(response,/orçamento|endereço|nome completo/i);
+    assert.match(response,/Como posso te ajudar/);
+    const aiEnv={...env,GROQ_API_KEY:'fake-key',ROMEU_AI_ENABLED:'true'};
+    const payload=data();
+    payload.entry[0].changes[0].value.messages[0].text.body=input;
+    let sent=0;
+    const handler=createHandler(aiEnv,{store:{process:async({cmd})=>{assert.equal(cmd.action,'greeting');return {data:{}};}},think:async()=>{throw Error('Greeting must not call AI');},send:async(_env,_to,body)=>{assert.equal(body,response);sent++;}});
+    const result=await handler(request(payload,aiEnv));assert.equal(result.status,200);assert.equal((await result.json()).accepted,1);assert.equal(sent,1);
+  }
+  assert.notEqual(parse('Bom dia Romeu, preciso de um orçamento').action,'greeting');
+  assert.equal(parse('Obrigado Romeu').action,'acknowledgement');
+});
