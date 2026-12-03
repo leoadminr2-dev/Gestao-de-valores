@@ -28,7 +28,8 @@ const PORT=Number(process.env.PORT||3000);
 const pool=new pg.Pool({connectionString:DB_URL,max:4,idleTimeoutMillis:10000,connectionTimeoutMillis:10000});
 const metaReady=Boolean(APP_SECRET&&VERIFY_TOKEN&&ACCESS_TOKEN&&PHONE_NUMBER_ID);
 const ycloudReady=Boolean(YCLOUD_WEBHOOK_SECRET&&YCLOUD_API_KEY&&YCLOUD_SENDER_NUMBER&&YCLOUD_AUTOREPLY_ENABLED);
-let processing=false,rerun=false,technicalTimer=null;
+let processing=false,rerun=false,technicalTimer=null,retryTimer=null,retryAt=0;
+function scheduleRetry(delay){const due=Date.now()+delay;if(retryTimer&&retryAt<=due)return;if(retryTimer)clearTimeout(retryTimer);retryAt=due;retryTimer=setTimeout(()=>{retryTimer=null;retryAt=0;void tick();},delay);retryTimer.unref();}
 function scheduleTechnical(due){
  if(technicalTimer)clearTimeout(technicalTimer);
  technicalTimer=null;
@@ -245,7 +246,7 @@ async function processYCloudEvents(){
    }
    await pool.query("UPDATE wa_provider_events SET processed_at=now(),lease_until=NULL,last_error=NULL WHERE event_id=$1",[claim.rows[0].event_id]);
   }catch(err){
-   await pool.query("UPDATE wa_provider_events SET lease_until=now()+interval '2 minutes',last_error=$2 WHERE event_id=$1",[claim.rows[0].event_id,String(err?.code||err?.message||"ERROR").slice(0,100)]);
+   await pool.query("UPDATE wa_provider_events SET lease_until=now()+interval '2 minutes',last_error=$2 WHERE event_id=$1",[claim.rows[0].event_id,String(err?.code||err?.message||"ERROR").slice(0,100)]);scheduleRetry(125000);console.warn("YCLOUD_INBOUND_RETRY");
   }
  }
 }
@@ -355,7 +356,7 @@ async function sendOutbox(){
     await pool.query("UPDATE wa_sessions SET mode='human',data=data-'handoffPending',updated_at=now() WHERE phone=$1 AND mode='bot' AND data->>'handoffPending'='true'",[row.phone]);
    }
   }catch(err){
-   await pool.query("UPDATE wa_outbound SET last_error=$2,lease_until=now()+interval '3 minutes' WHERE id=$1",[row.id,String(err?.message||"SEND_FAILED").slice(0,100)]);
+   await pool.query("UPDATE wa_outbound SET last_error=$2,lease_until=now()+interval '3 minutes' WHERE id=$1",[row.id,String(err?.message||"SEND_FAILED").slice(0,100)]);scheduleRetry(185000);console.warn("WHATSAPP_OUTBOUND_RETRY");
   }
  }
 }
@@ -367,9 +368,9 @@ async function tick(){
   await processYCloudEvents();
   const due=await pool.query("SELECT MIN(LEAST(q.responded_at+interval '10 minutes',m.active_until)) AS due FROM wa_provider_events e JOIN wa_technical_waiting q ON q.phone=e.payload->>'phone' JOIN wa_technical_mode m ON m.run_id=q.run_id AND m.active_until>now() WHERE e.processed_at IS NULL AND e.event_type='incoming' AND e.attempts<20 AND q.responded_at>now()-interval '10 minutes'");
   scheduleTechnical(due.rows[0]?.due||null);
-  await syncOrders();await sendOutbox();
+  await sendOutbox();await syncOrders();
  }
- catch(e){console.error("FALHA_FILA",String(e?.code||e?.message||"ERR").slice(0,100));}
+ catch(e){console.error("FALHA_FILA",String(e?.code||e?.message||"ERR").slice(0,100));scheduleRetry(15000);}
  finally{processing=false;if(rerun){rerun=false;setImmediate(()=>{void tick()});}}
 }
 const dashboard=createDashboard(pool,{technical});
@@ -389,10 +390,10 @@ const server=http.createServer(async(req,res)=>{
    if(req.method!=="POST")return json(res,405,{error:"method_not_allowed"});
    if(!YCLOUD_WEBHOOK_SECRET)return json(res,503,{error:"ycloud_secret_not_configured"});
    const raw=await readBody(req);
-   if(!verifyYCloudSignature(raw,String(req.headers["ycloud-signature"]||""),YCLOUD_WEBHOOK_SECRET))return json(res,403,{error:"invalid_ycloud_signature"});
+   if(!verifyYCloudSignature(raw,String(req.headers["ycloud-signature"]||""),YCLOUD_WEBHOOK_SECRET)){console.warn("YCLOUD_WEBHOOK rejected_signature");return json(res,403,{error:"invalid_ycloud_signature"});}
    const payload=JSON.parse(raw.toString("utf8"));
    const event=relevantYCloudEvent(payload,YCLOUD_SENDER_NUMBER,{allTypes:true});
-   if(!event)return json(res,200,{ok:true,ignored:true});
+   if(!event){console.log("YCLOUD_WEBHOOK ignored_event");return json(res,200,{ok:true,ignored:true});}
    // Before final controlled validation, never process or store customer messages.
    if(!ycloudReady)return json(res,200,{ok:true,paused:true});
    if(YCLOUD_TEST_MODE){
@@ -402,7 +403,7 @@ const server=http.createServer(async(req,res)=>{
      if(!allowed.rowCount)return json(res,200,{ok:true,test_mode:true,ignored:true});
     }
    }
-   const isNew=await receiveYCloudEvent(event);
+   const isNew=await receiveYCloudEvent(event);console.log("YCLOUD_WEBHOOK "+event.kind+" queued="+isNew);
    json(res,200,{ok:true,queued:isNew});
    if(isNew)setImmediate(()=>{void tick()});
    return;
@@ -450,6 +451,22 @@ const server=http.createServer(async(req,res)=>{
  }
 });
 server.listen(PORT,"0.0.0.0",()=>{console.log("Refrigeracao WhatsApp webhook initialized on port "+PORT+"; "+(metaReady?"META_CONFIGURED":"AWAITING_META"));console.log("YCloud readiness: secret="+Boolean(YCLOUD_WEBHOOK_SECRET)+" apiKey="+Boolean(YCLOUD_API_KEY)+" sender="+Boolean(YCLOUD_SENDER_NUMBER)+" autoReply="+YCLOUD_AUTOREPLY_ENABLED+" testMode="+YCLOUD_TEST_MODE+" privateFilter="+Boolean(WHATSAPP_PRIVATE_PHONES));});
+// Read-only provider audit: no secrets or personal data in logs.
+async function auditYCloudEndpoint(){
+ if(!ycloudReady)return;
+ try{
+  const response=await fetch("https://api.ycloud.com/v2/webhookEndpoints?limit=100",{headers:{"X-API-Key":YCLOUD_API_KEY},signal:AbortSignal.timeout(12000)});
+  if(!response.ok){console.warn("YCLOUD_ENDPOINT_AUDIT HTTP_"+response.status);return;}
+  const data=await response.json();
+  const items=Array.isArray(data)?data:Array.isArray(data.items)?data.items:Array.isArray(data.data)?data.data:null;
+  if(!items){console.warn("YCLOUD_ENDPOINT_AUDIT UNKNOWN_RESPONSE_FORMAT");return;}
+  const expected=new URL("/webhook/ycloud",process.env.RENDER_EXTERNAL_URL||"https://leonardo-refrigeracao-whatsapp.onrender.com").href;
+  const matching=items.filter(item=>item.url===expected);
+  const subscribed=matching.some(item=>Array.isArray(item.enabledEvents)&&item.enabledEvents.includes("whatsapp.inbound_message.received"));
+  console.log("YCLOUD_ENDPOINT_AUDIT total="+items.length+" matching="+matching.length+" inbound_subscribed="+subscribed+" events_field="+matching.some(item=>Array.isArray(item.enabledEvents)));
+ }catch(e){console.warn("YCLOUD_ENDPOINT_AUDIT REQUEST_FAILED");}
+}
+if(ycloudReady)setTimeout(()=>{void auditYCloudEndpoint();},3000).unref();
 // Synthetic diagnostics never send WhatsApp messages or customer data.
 if(unifiedEnabled())setTimeout(async()=>{
  try{
