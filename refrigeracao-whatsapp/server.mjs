@@ -464,6 +464,21 @@ async function auditYCloudEndpoint(){
   const matching=items.filter(item=>item.url===expected);
   const subscribed=matching.some(item=>Array.isArray(item.enabledEvents)&&item.enabledEvents.includes("whatsapp.inbound_message.received"));
   console.log("YCLOUD_ENDPOINT_AUDIT total="+items.length+" matching="+matching.length+" inbound_subscribed="+subscribed+" events_field="+matching.some(item=>Array.isArray(item.enabledEvents)));
+  if(matching.length!==1||!subscribed)return;
+  const endpoint=matching[0];
+  if(typeof endpoint.id!=="string"||!/^[A-Za-z0-9_-]+$/.test(endpoint.id))return;
+  const address="https://api.ycloud.com/v2/webhookEndpoints/"+encodeURIComponent(endpoint.id);
+  const detail=await fetch(address,{headers:{"X-API-Key":YCLOUD_API_KEY},signal:AbortSignal.timeout(12000)});
+  if(!detail.ok){console.warn("YCLOUD_ENDPOINT_DETAIL HTTP_"+detail.status);return;}
+  const current=await detail.json();
+  const secretMatches=typeof current.secret==="string"&&current.secret===YCLOUD_WEBHOOK_SECRET;
+  console.log("YCLOUD_ENDPOINT_DETAIL status="+(["active","disabled","pending"].includes(current.status)?current.status:"unknown")+" secret_matches="+secretMatches);
+  if(current.url===expected&&secretMatches&&["pending","disabled"].includes(current.status)){
+   const repair=await fetch(address,{method:"PATCH",headers:{"X-API-Key":YCLOUD_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({status:"active"}),signal:AbortSignal.timeout(12000)});
+   if(!repair.ok){console.warn("YCLOUD_ENDPOINT_REACTIVATE HTTP_"+repair.status);return;}
+   const updated=await repair.json();
+   console.log("YCLOUD_ENDPOINT_REACTIVATE "+(updated.status==="active"?"ACTIVE":"UNCONFIRMED"));
+  }
  }catch(e){console.warn("YCLOUD_ENDPOINT_AUDIT REQUEST_FAILED");}
 }
 if(ycloudReady)setTimeout(()=>{void auditYCloudEndpoint();},3000).unref();
