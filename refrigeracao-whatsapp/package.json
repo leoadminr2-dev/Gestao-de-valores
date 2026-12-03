@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --check dashboard.js && node --check dashboard.mjs && node --test *.test.mjs"
+    "test": "node --check dashboard.js && node --check dashboard.mjs && node --test *.test.mjs && npm run --silent audit:ile:sender",
+    "audit:ile:sender": "node --input-type=module -e 'const key=process.env.YCLOUD_API_KEY,sender=process.env.YCLOUD_SENDER_NUMBER;const digits=s=>String(s||\"\").replace(/\\D/g,\"\");const report=(data)=>console.log(\"ILE_SENDER_AUDIT \"+JSON.stringify(data));try{if(!key||!sender){report({status:\"MISSING_CONFIG\"})}else{const response=await fetch(\"https://api.ycloud.com/v2/whatsapp/phoneNumbers?limit=100&page=1\",{headers:{\"X-API-Key\":key},signal:AbortSignal.timeout(8000)});if(!response.ok){report({status:\"PROVIDER_HTTP_\"+response.status})}else{const body=await response.json();const rows=Array.isArray(body)?body:body.items;if(!Array.isArray(rows)){report({status:\"UNRECOGNIZED_RESPONSE\"})}else{const found=rows.find(x=>digits(x.phoneNumber)===digits(sender));if(!found){report({status:\"SENDER_NOT_FOUND_FIRST_PAGE\"})}else{const name=String(found.verifiedName||\"\");const kind=/refrigera/i.test(name)?\"REFRIGERACAO\":/boiadeiro/i.test(name)?\"ILE\":/romeu/i.test(name)?\"ROMEU\":\"OTHER_OR_UNKNOWN\";const safe=(v)=>typeof v===\"string\"&&/^[A-Z_]{1,50}$/.test(v)?v:\"UNKNOWN\";report({status:\"SENDER_FOUND\",identity:kind,verification:safe(found.codeVerificationStatus),nameStatus:safe(found.nameStatus),quality:safe(found.qualityRating),wabaPresent:Boolean(found.wabaId)})}}}}}catch{report({status:\"NETWORK_OR_PARSE_ERROR\"})}'"
   },
   "dependencies": {
     "pg": "8.16.3"
