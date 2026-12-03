@@ -79,6 +79,39 @@ async function runWelcome(pool,job){
   await pool.query("UPDATE "+table+" SET state=$2,detail=$3,updated_at=now() WHERE id=$1 AND state='processing'",[job.id,review||skipped?'needs_review':'completed',JSON.stringify({accepted,review,skipped})]);
 }
 
+
+// Inbound greetings use the official customer-service window, never a private assistant session.
+const recoveryId='ile-welcome-retry-tatiana-20261203';
+const recoveryMember='4945188b-e68c-4bc4-b2a7-ac1758bc0087';
+const directWelcome=welcomeText.replaceAll('AXÉ EM DIA','O CHAMADO').replaceAll('Axé em Dia','O Chamado')+'\n\nConheça a plataforma e baixe o toque oficial: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/#toque-chamado';
+export function isIleGreeting(text){
+  const s=String(text||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[!?.,:]/g,' ').trim().replace(/\s+/g,' ');
+  return /^(oi|ola|bom dia|boa tarde|boa noite)( (o chamado|ax[e] em dia|romeu|tudo bem))?$/.test(s)||/^(o chamado|ax[e] em dia)$/.test(s);
+}
+async function deliverWelcomeText(row,contextId){
+  const id='ile-welcome-'+row.id;
+  const prior=(await welcomeRows('IleEntregas')).find(x=>x.id===id);
+  if(prior)return ['ACEITO_PROVEDOR','ENTREGUE','LIDO'].includes(prior.data.situacao)?'already_sent':'needs_review';
+  const token=process.env.ILE_META_ACCESS_TOKEN||process.env.META_ACCESS_TOKEN;
+  if(process.env.OUTBOUND_ENABLED!=='true'||!token)throw Error('OUTBOUND_DISABLED');
+  await verifySender();
+  const data={title:id,membroId:row.id,informativoId:welcomeId,situacao:'RESERVADO'};
+  try{await welcomeWix('items',{dataCollectionId:'IleEntregas',dataItem:{id,data}});}catch{return 'needs_review';}
+  let result;
+  try{
+    const body={messaging_product:'whatsapp',to:welcomePhone(row),type:'text',text:{body:directWelcome,preview_url:false}};
+    if(contextId)body.context={message_id:contextId};
+    const r=await fetch('https://graph.facebook.com/v25.0/1472253825969581/messages',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(15000)});
+    result=await r.json();
+    if(!r.ok||!result.messages?.[0]?.id){
+      await welcomeUpdate(id,{...data,situacao:'REVISAR_ENVIO',erro:'META_HTTP_'+r.status+'_CODE_'+(Number(result.error?.code)||0)});
+      return 'needs_review';
+    }
+  }catch{await welcomeUpdate(id,{...data,situacao:'REVISAR_ENVIO',erro:'PROVIDER_RESULT_UNKNOWN'});return 'needs_review';}
+  await welcomeUpdate(id,{...data,situacao:'ACEITO_PROVEDOR',idProvedor:result.messages[0].id,dataEnvio:{$date:new Date().toISOString()}});
+  return 'sent';
+}
+
 export function ileRuntime(pool) {
   let busy=false, lastSlot='';
   async function receipt(s){
@@ -93,6 +126,13 @@ export function ileRuntime(pool) {
   async function runJob(job){
     await verifySender();
     if(job.id===welcomeId)return runWelcome(pool,job);
+    if(job.id===recoveryId){
+      const all=await welcomeRows('IleMembros');
+      const row=all.find(x=>x.id===recoveryMember);
+      const result=row&&welcomeEligible(row,all)?await deliverWelcomeText(row):'not_eligible';
+      await pool.query("UPDATE "+table+" SET state=$2,detail=$3,updated_at=now() WHERE id=$1 AND state='processing'",[job.id,['sent','already_sent'].includes(result)?'completed':'needs_review','WELCOME_'+result.toUpperCase()]);
+      return;
+    }
     if(job.kind==='owner_test'){
       if(process.env.OUTBOUND_ENABLED!=='true')throw Error('OUTBOUND_DISABLED');
       const id=await sendOwnerTest(job.id);
@@ -120,7 +160,7 @@ export function ileRuntime(pool) {
     busy=true;
     try {
       const q=await pool.query(`UPDATE ${table} SET state='processing',updated_at=now() WHERE id=(
-        SELECT id FROM ${table} WHERE (state='queued' OR (id='ile-welcome-20261203' AND state='awaiting_approval' AND updated_at<now()-interval '15 minutes')) AND expires_at>now() ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1
+        SELECT id FROM ${table} WHERE (state='queued' OR (id='ile-welcome-retry-tatiana-20261203' AND state='awaiting_approval') OR (id='ile-welcome-20261203' AND state='awaiting_approval' AND updated_at<now()-interval '15 minutes')) AND expires_at>now() ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1
       ) RETURNING id,kind`);
       if(q.rowCount){
         const job=q.rows[0];
@@ -147,5 +187,16 @@ export function ileRuntime(pool) {
     const run=()=>tick().catch(()=>console.warn('ILE activation queue unavailable'));
     run();const timer=setInterval(run,30000);timer.unref();
   }
-  return {start,receipt};
+  async function greet(from,message){
+    if(!isIleGreeting(message?.text?.body)||!message.id||!/^55[1-9]\d9\d{8}$/.test(from))return false;
+    const time=Number(message.timestamp);
+    if(!Number.isFinite(time)||time*1000<Date.now()-23*3600000||time*1000>Date.now()+300000)return false;
+    const all=await welcomeRows('IleMembros');
+    const row=all.find(x=>welcomePhone(x)===from);
+    if(!row||!welcomeEligible(row,all))return false;
+    const result=await deliverWelcomeText(row,message.id);
+    console.info('ILE greeting '+result);
+    return true;
+  }
+  return {start,receipt,greet};
 }
