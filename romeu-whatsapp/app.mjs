@@ -477,6 +477,11 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
           catch{errors++;console.warn('ILE opt-out requires retry');}
           continue;
         }
+        // A registered Ilê member may receive only the welcome message, never private assistant access.
+        if(m.type==='text'&&m.id&&store?.ile?.greet&&env.OUTBOUND_ENABLED==='true'&&(!allowed.has(from)||/\b(o chamado|ax[eé] em dia)\b/i.test(m.text?.body||''))){
+          try{if(await store.ile.greet(from,m)){accepted++;continue;}}
+          catch{errors++;console.warn('ILE greeting processing failed');continue;}
+        }
         const isAudio=m.type==='audio'&&!!m.audio?.id;
         if(!allowed.has(from)||!m.id||!(isAudio||(m.type==='text'&&m.text?.body))||env.OUTBOUND_ENABLED!=='true'||!ready()||!store){ignored++;continue;}
         if(isAudio&&(audioInFlight.has(m.id)||audioBusy)){
