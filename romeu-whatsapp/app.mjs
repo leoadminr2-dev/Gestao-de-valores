@@ -1,3 +1,4 @@
+import {ileRuntime} from '../ile-do-boiadeiro/runtime.mjs';
 import http from 'node:http';
 import {callModel,centralAuthorized,commercialAnswer} from './central.mjs';
 import crypto from 'node:crypto';
@@ -343,12 +344,14 @@ async function commandData(c,sid,cmd){
 export async function makeStore(url){
   const {default:pg}=await import('pg');
   const pool=new pg.Pool({connectionString:url,max:3,connectionTimeoutMillis:5000,idleTimeoutMillis:15000,ssl:{rejectUnauthorized:true}});
+  const ile=ileRuntime(pool);
   let memorySetup;
   function ensureMemory(){
     if(!memorySetup)memorySetup=pool.query("CREATE TABLE IF NOT EXISTS romeu_private_memory (message_id text PRIMARY KEY, owner_phone text NOT NULL, content text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()); CREATE TABLE IF NOT EXISTS romeu_private_turns (message_id text PRIMARY KEY, owner_phone text NOT NULL, prompt text NOT NULL, answer text NOT NULL, created_at timestamptz NOT NULL DEFAULT now())").catch(e=>{memorySetup=null;throw e;});
     return memorySetup;
   }
   return {
+  ile,
   async remember(from,messageId,content){
     await ensureMemory();
     await pool.query("INSERT INTO romeu_private_memory(message_id,owner_phone,content) VALUES($1,$2,$3) ON CONFLICT(message_id) DO NOTHING",[messageId,from,content]);
@@ -464,6 +467,9 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
     for(const entry of data.entry.slice(0,10))for(const change of (entry.changes||[]).slice(0,10)){
       const value=change.value||{};
       if(value.metadata?.phone_number_id!==env.META_PHONE_NUMBER_ID){ignored++;continue;}
+      for(const s of (value.statuses||[]).slice(0,50)){
+        if(store?.ile){try{await store.ile.receipt(s);}catch{errors++;}}
+      }
       for(const m of (value.messages||[]).slice(0,20)){
         const from=String(m.from||'').replace(/\D/g,'');
         const isAudio=m.type==='audio'&&!!m.audio?.id;
@@ -523,6 +529,7 @@ if(process.argv[1]&&new URL(import.meta.url).pathname===process.argv[1]){
   const store=env.DATABASE_URL?await makeStore(env.DATABASE_URL):null;
   if(store){try{await store.ping();console.log('ROMEU Neon database connection: OK');}catch(e){console.error('ROMEU Neon database connection: FAILED',String(e?.code||'unknown'));}}
   startServer(env,{store});
+  store?.ile.start();
   // Fixed public probe only; never sends a WhatsApp message or uses private context.
   void publicLookup({kind:'news',topic:''}).then(rows=>console.info('ROMEU PUBLIC NEWS PROBE '+(rows.length?'OK '+rows.length:'EMPTY'))).catch(()=>console.warn('ROMEU PUBLIC NEWS PROBE UNAVAILABLE'));
 }

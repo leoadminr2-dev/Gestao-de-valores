@@ -1,0 +1,756 @@
+{
+  "status": "RASCUNHOS_NAO_SUBMETIDOS",
+  "instructions": "Revisar com a liderança. Preencher wabaId na submissão privada. Não enviar enquanto não houver aprovação do provedor, consentimento dos membros e roteamento de cancelamento validado.",
+  "templates": [
+    {
+      "informativoId": "ile-2027-0-0",
+      "dataEnvio": "2027-01-14",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_caboclo_15dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_3543cd7d11ea4ae7a12cb747e999a06c~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Faltam 15 dias para Carnaval e Caboclo!\n\nEstamos nos aproximando de um momento de fé, disciplina e união. Em muitas tradições, os Caboclos evocam coragem, sabedoria e respeito à natureza. Nossa obrigação é um convite à união, à fé e ao respeito aos fundamentos da casa. Organize-se com antecedência e acompanhe os próximos informes.\n\nProgramação:\n29/01 — Corte\n30/01 — Toque\n31/01 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=caboclo&aviso=15#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-0-2",
+      "dataEnvio": "2027-01-24",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_caboclo_5dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_9f74d564fa5e4d0db150cdfb1baa3da9~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Faltam 5 dias para Carnaval e Caboclo!\n\nHora de preparar seus pertences com atenção e responsabilidade. Confira sua roupa de santo, bolsa ou mochila, toalha e itens pessoais; separe roupas brancas quando orientado, itens solicitados pela casa, confirme horário e deslocamento e tire dúvidas com sua mãe/zeladora. Use o checklist interativo para acompanhar sua preparação.\n\nProgramação:\n29/01 — Corte\n30/01 — Toque\n31/01 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=caboclo&aviso=5#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-0-4",
+      "dataEnvio": "2027-01-28",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_caboclo_1dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_fd62d533bd72470b8f1b2cdb0cab2e62~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Falta 1 dia para Carnaval e Caboclo!\n\nReserve seu espírito para chegar purificado ao Ilê. Preserve seu recolhimento, mantenha seu pensamento firme e tenha muita atenção aos rituais. Siga as instruções da casa; em caso de dúvida, procure sua mãe/zeladora.\n\nProgramação:\n29/01 — Corte\n30/01 — Toque\n31/01 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=caboclo&aviso=1#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-0-5",
+      "dataEnvio": "2027-01-29",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_caboclo_hoje",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_9f5f5a0c5ec943a699f5a41ba9137ca5~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Chegou o dia: Carnaval e Caboclo!\n\nHoje iniciamos nossa obrigação. Chegue no horário, com seus itens conferidos, respeito aos rituais e coração preparado. Siga as orientações da liderança.\n\nProgramação:\n29/01 — Corte\n30/01 — Toque\n31/01 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=caboclo&aviso=0#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-0-6",
+      "dataEnvio": "2027-02-01",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_caboclo_gratidao",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_08a7f1ddeaf9443589dfc09290348cc8~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Gratidão pela obrigação de Carnaval e Caboclo!\n\nAgradecemos a presença, o respeito e a dedicação de todos que participaram. Que a firmeza e a união inspirem nossa caminhada.\n\nProgramação:\n29/01 — Corte\n30/01 — Toque\n31/01 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=caboclo&aviso=-3#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-1-0",
+      "dataEnvio": "2027-04-29",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_preto_velho_15dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_78fbaf9bf42a4f4b8c8d00df4e099063~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Faltam 15 dias para Preto Velho e Ogum!\n\nEstamos nos aproximando de um momento de fé, disciplina e união. Em muitas tradições, os Pretos Velhos são associados à humildade, à paciência e à sabedoria; Ogum, à força e à abertura de caminhos. Organize-se com antecedência e acompanhe os próximos informes.\n\nProgramação:\n14/05 — Corte\n15/05 — Corte\n16/05 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=preto-velho&aviso=15#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-1-2",
+      "dataEnvio": "2027-05-09",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_preto_velho_5dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_9ce9374ca5cf42979c2224f3d8385abf~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Faltam 5 dias para Preto Velho e Ogum!\n\nHora de preparar seus pertences com atenção e responsabilidade. Confira sua roupa de santo, bolsa ou mochila, toalha e itens pessoais; separe roupas brancas quando orientado, itens solicitados pela casa, confirme horário e deslocamento e tire dúvidas com sua mãe/zeladora. Use o checklist interativo para acompanhar sua preparação.\n\nProgramação:\n14/05 — Corte\n15/05 — Corte\n16/05 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=preto-velho&aviso=5#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-1-4",
+      "dataEnvio": "2027-05-13",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_preto_velho_1dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_73df000fbbb043a68e242990332527fb~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Falta 1 dia para Preto Velho e Ogum!\n\nReserve seu espírito para chegar purificado ao Ilê. Preserve seu recolhimento, mantenha seu pensamento firme e tenha muita atenção aos rituais. Siga as instruções da casa; em caso de dúvida, procure sua mãe/zeladora.\n\nProgramação:\n14/05 — Corte\n15/05 — Corte\n16/05 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=preto-velho&aviso=1#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-1-5",
+      "dataEnvio": "2027-05-14",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_preto_velho_hoje",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_d318e17d30354bf8b66a26bed940de52~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Chegou o dia: Preto Velho e Ogum!\n\nHoje iniciamos nossa obrigação. Chegue no horário, com seus itens conferidos, respeito aos rituais e coração preparado. Siga as orientações da liderança.\n\nProgramação:\n14/05 — Corte\n15/05 — Corte\n16/05 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=preto-velho&aviso=0#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-1-6",
+      "dataEnvio": "2027-05-17",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_preto_velho_gratidao",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_c36fce80df244f6a99320dd53e859275~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Gratidão pela obrigação de Preto Velho e Ogum!\n\nAgradecemos a presença, o respeito e a dedicação de todos que participaram. Que a sabedoria e a perseverança inspirem nossos passos.\n\nProgramação:\n14/05 — Corte\n15/05 — Corte\n16/05 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=preto-velho&aviso=-3#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-2-0",
+      "dataEnvio": "2027-06-10",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_xango_15dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_486749aae9624739a5c56f1209c37ec4~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Faltam 15 dias para Xangô!\n\nEstamos nos aproximando de um momento de fé, disciplina e união. Em diversas tradições, Xangô é associado à justiça, ao equilíbrio e à responsabilidade. Reflitamos sobre nossas atitudes e o respeito ao próximo. Organize-se com antecedência e acompanhe os próximos informes.\n\nProgramação:\n25/06 — Corte\n26/06 — Toque\n27/06 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=xango&aviso=15#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-2-2",
+      "dataEnvio": "2027-06-20",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_xango_5dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_1549d49187004cd8aa194191c4720fc0~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Faltam 5 dias para Xangô!\n\nHora de preparar seus pertences com atenção e responsabilidade. Confira sua roupa de santo, bolsa ou mochila, toalha e itens pessoais; separe roupas brancas quando orientado, itens solicitados pela casa, confirme horário e deslocamento e tire dúvidas com sua mãe/zeladora. Use o checklist interativo para acompanhar sua preparação.\n\nProgramação:\n25/06 — Corte\n26/06 — Toque\n27/06 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=xango&aviso=5#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-2-4",
+      "dataEnvio": "2027-06-24",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_xango_1dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_8c06c61c77e84747a7e9eeb1fe1badc3~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Falta 1 dia para Xangô!\n\nReserve seu espírito para chegar purificado ao Ilê. Preserve seu recolhimento, mantenha seu pensamento firme e tenha muita atenção aos rituais. Siga as instruções da casa; em caso de dúvida, procure sua mãe/zeladora.\n\nProgramação:\n25/06 — Corte\n26/06 — Toque\n27/06 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=xango&aviso=1#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-2-5",
+      "dataEnvio": "2027-06-25",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_xango_hoje",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_b8198ed9c0af4999b96a09d1a6e3e5a1~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Chegou o dia: Xangô!\n\nHoje iniciamos nossa obrigação. Chegue no horário, com seus itens conferidos, respeito aos rituais e coração preparado. Siga as orientações da liderança.\n\nProgramação:\n25/06 — Corte\n26/06 — Toque\n27/06 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=xango&aviso=0#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-2-6",
+      "dataEnvio": "2027-06-28",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_xango_gratidao",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_841db807420e4e9aa834031a2e1b3580~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Gratidão pela obrigação de Xangô!\n\nAgradecemos a presença, o respeito e a dedicação de todos que participaram. Que a justiça e o equilíbrio orientem nossa caminhada.\n\nProgramação:\n25/06 — Corte\n26/06 — Toque\n27/06 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=xango&aviso=-3#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-3-0",
+      "dataEnvio": "2027-08-12",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_exu_15dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_afc4ed42299e47ccb0b87cff872fd174~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Faltam 15 dias para Exu!\n\nEstamos nos aproximando de um momento de fé, disciplina e união. Em diversas tradições afro-brasileiras, Exu está ligado à comunicação, aos caminhos e ao movimento. Cada casa tem seus próprios fundamentos. Organize-se com antecedência e acompanhe os próximos informes.\n\nProgramação:\n27/08 — Corte\n28/08 — Toque\n29/08 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=exu&aviso=15#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-3-2",
+      "dataEnvio": "2027-08-22",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_exu_5dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_45f8b3ffe58c477595be1affad836687~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Faltam 5 dias para Exu!\n\nHora de preparar seus pertences com atenção e responsabilidade. Confira sua roupa de santo, bolsa ou mochila, toalha e itens pessoais; separe roupas brancas quando orientado, itens solicitados pela casa, confirme horário e deslocamento e tire dúvidas com sua mãe/zeladora. Use o checklist interativo para acompanhar sua preparação.\n\nProgramação:\n27/08 — Corte\n28/08 — Toque\n29/08 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=exu&aviso=5#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-3-4",
+      "dataEnvio": "2027-08-26",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_exu_1dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_9468aeff432f45fa8a394b9f825a932e~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Falta 1 dia para Exu!\n\nReserve seu espírito para chegar purificado ao Ilê. Preserve seu recolhimento, mantenha seu pensamento firme e tenha muita atenção aos rituais. Siga as instruções da casa; em caso de dúvida, procure sua mãe/zeladora.\n\nProgramação:\n27/08 — Corte\n28/08 — Toque\n29/08 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=exu&aviso=1#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-3-5",
+      "dataEnvio": "2027-08-27",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_exu_hoje",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_3b0978f48baf46c0ab0dd07b9a06e99f~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Chegou o dia: Exu!\n\nHoje iniciamos nossa obrigação. Chegue no horário, com seus itens conferidos, respeito aos rituais e coração preparado. Siga as orientações da liderança.\n\nProgramação:\n27/08 — Corte\n28/08 — Toque\n29/08 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=exu&aviso=0#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-3-6",
+      "dataEnvio": "2027-08-30",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_exu_gratidao",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_8fe7a0d715164b12888f7241cdb253d9~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Gratidão pela obrigação de Exu!\n\nAgradecemos a presença, o respeito e a dedicação de todos que participaram. Que saibamos caminhar com responsabilidade e respeito.\n\nProgramação:\n27/08 — Corte\n28/08 — Toque\n29/08 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=exu&aviso=-3#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-4-0",
+      "dataEnvio": "2027-09-23",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_crianca_15dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_861374b46328411fb09cce8b34099757~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Faltam 15 dias para Criança!\n\nEstamos nos aproximando de um momento de fé, disciplina e união. Em muitas casas, a celebração das Crianças valoriza a alegria, a simplicidade e a renovação da esperança. Organize-se com antecedência e acompanhe os próximos informes.\n\nProgramação:\n08/10 — Corte\n09/10 — Toque\n10/10 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=crianca&aviso=15#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-4-2",
+      "dataEnvio": "2027-10-03",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_crianca_5dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_2fa273d1fb08410d9bc94fbfffb85010~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Faltam 5 dias para Criança!\n\nHora de preparar seus pertences com atenção e responsabilidade. Confira sua roupa de santo, bolsa ou mochila, toalha e itens pessoais; separe roupas brancas quando orientado, itens solicitados pela casa, confirme horário e deslocamento e tire dúvidas com sua mãe/zeladora. Use o checklist interativo para acompanhar sua preparação.\n\nProgramação:\n08/10 — Corte\n09/10 — Toque\n10/10 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=crianca&aviso=5#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-4-4",
+      "dataEnvio": "2027-10-07",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_crianca_1dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_f50fdb690e5d476fb8e6609de911d5de~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Falta 1 dia para Criança!\n\nReserve seu espírito para chegar purificado ao Ilê. Preserve seu recolhimento, mantenha seu pensamento firme e tenha muita atenção aos rituais. Siga as instruções da casa; em caso de dúvida, procure sua mãe/zeladora.\n\nProgramação:\n08/10 — Corte\n09/10 — Toque\n10/10 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=crianca&aviso=1#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-4-5",
+      "dataEnvio": "2027-10-08",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_crianca_hoje",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_e40d851f5faf40f88f6742d5fae504a2~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Chegou o dia: Criança!\n\nHoje iniciamos nossa obrigação. Chegue no horário, com seus itens conferidos, respeito aos rituais e coração preparado. Siga as orientações da liderança.\n\nProgramação:\n08/10 — Corte\n09/10 — Toque\n10/10 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=crianca&aviso=0#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-4-6",
+      "dataEnvio": "2027-10-11",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_crianca_gratidao",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_7bba37cf15ac457a9abc65027d3dd57b~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Gratidão pela obrigação de Criança!\n\nAgradecemos a presença, o respeito e a dedicação de todos que participaram. Que a alegria e a esperança renovem nossos dias.\n\nProgramação:\n08/10 — Corte\n09/10 — Toque\n10/10 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=crianca&aviso=-3#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-5-0",
+      "dataEnvio": "2027-11-04",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_oxala_15dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_846d5ce3654a406fbd3d577914c455a9~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Faltam 15 dias para Oxalá!\n\nEstamos nos aproximando de um momento de fé, disciplina e união. Em diversas tradições, Oxalá é associado à criação, à paz, à serenidade e à harmonia. Organize-se com antecedência e acompanhe os próximos informes.\n\nProgramação:\n19/11 — Corte\n20/11 — Toque\n21/11 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=oxala&aviso=15#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-5-2",
+      "dataEnvio": "2027-11-14",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_oxala_5dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_4736a2b04a644743b4967417cf2fc907~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Faltam 5 dias para Oxalá!\n\nHora de preparar seus pertences com atenção e responsabilidade. Confira sua roupa de santo, bolsa ou mochila, toalha e itens pessoais; separe roupas brancas quando orientado, itens solicitados pela casa, confirme horário e deslocamento e tire dúvidas com sua mãe/zeladora. Use o checklist interativo para acompanhar sua preparação.\n\nProgramação:\n19/11 — Corte\n20/11 — Toque\n21/11 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=oxala&aviso=5#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-5-4",
+      "dataEnvio": "2027-11-18",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_oxala_1dias",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_ef1d01104236460ead08ba42ab626039~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Falta 1 dia para Oxalá!\n\nReserve seu espírito para chegar purificado ao Ilê. Preserve seu recolhimento, mantenha seu pensamento firme e tenha muita atenção aos rituais. Siga as instruções da casa; em caso de dúvida, procure sua mãe/zeladora.\n\nProgramação:\n19/11 — Corte\n20/11 — Toque\n21/11 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=oxala&aviso=1#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-5-5",
+      "dataEnvio": "2027-11-19",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_oxala_hoje",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_6ba68dec550543aba9eee7c962acee08~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Chegou o dia: Oxalá!\n\nHoje iniciamos nossa obrigação. Chegue no horário, com seus itens conferidos, respeito aos rituais e coração preparado. Siga as orientações da liderança.\n\nProgramação:\n19/11 — Corte\n20/11 — Toque\n21/11 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=oxala&aviso=0#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    },
+    {
+      "informativoId": "ile-2027-5-6",
+      "dataEnvio": "2027-11-22",
+      "revisaoLideranca": "PENDENTE",
+      "submission": {
+        "name": "ile_2027_oxala_gratidao",
+        "language": "pt_BR",
+        "category": "MARKETING",
+        "components": [
+          {
+            "type": "HEADER",
+            "format": "IMAGE",
+            "example": {
+              "header_url": [
+                "https://static.wixstatic.com/media/df7a2f_d24ae0bd86404ff2a5153f1d8f096aed~mv2.png"
+              ]
+            }
+          },
+          {
+            "type": "BODY",
+            "text": "Gratidão pela obrigação de Oxalá!\n\nAgradecemos a presença, o respeito e a dedicação de todos que participaram. Que a paz e a serenidade permaneçam em nossos caminhos.\n\nProgramação:\n19/11 — Corte\n20/11 — Toque\n21/11 — Carga\n\nIlê do Boiadeiro — Fé, amor e esperança.\n\nVeja o informativo e o checklist: https://headless-vbscehehakh-leoadminr2-140a.wix-site-host.com/?obrigacao=oxala&aviso=-3#roteiro\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE."
+          }
+        ]
+      }
+    }
+  ]
+}
