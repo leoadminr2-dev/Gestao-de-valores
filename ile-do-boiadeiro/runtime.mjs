@@ -63,6 +63,11 @@ export function ileRuntime(pool) {
     }finally{busy=false;}
   }
   function start(){
+    if(process.env.ILE_WIX_API_KEY){
+      const worker=fileURLToPath(new URL("./worker.mjs",import.meta.url));
+      const probe=spawn(process.execPath,[worker],{stdio:"inherit"});
+      probe.on("error",()=>console.warn("ILE dry-run unavailable"));
+    }
     const run=()=>tick().catch(()=>console.warn('ILE activation queue unavailable'));
     run();const timer=setInterval(run,30000);timer.unref();
   }
