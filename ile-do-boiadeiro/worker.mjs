@@ -1,6 +1,7 @@
 // Ilê do Boiadeiro — worker separado, desabilitado por padrão.
 // Não lê bancos comerciais nem copia chaves. Node >=20.
 import {createHash} from "node:crypto";
+import assert from "node:assert/strict";
 function eligible(m){return m.ativo===true&&m.consentimento===true&&/^\d{4}-\d{2}-\d{2}$/.test(m.dataConsentimento||"")&&!!String(m.registroConsentimento||"").trim()&&!m.cancelamento}
 function due(n,today){return n.situacao==="AGUARDANDO_APROVACAO"&&n.aprovado===true&&n.dataEnvio===today&&n.horaEnvio==="08:00"&&/^ile_[a-z0-9_]+$/.test(n.modeloWhatsApp||"")&&/^https:\/\/static\.wixstatic\.com\/media\/[a-z0-9_~.-]+\.png$/i.test(n.arte||"")}
 function phone(m){let n=String(m.telefone||"").replace(/[\s()+.-]/g,"");if(/^\d{11}$/.test(n))n="55"+n;return /^55[1-9]\d9\d{8}$/.test(n)?"+"+n:null}
@@ -34,10 +35,33 @@ async function templateVerified(row){
  const t=await yc("templates/"+encodeURIComponent(env.ILE_YCLOUD_WABA_ID)+"/"+encodeURIComponent(name)+"/pt_BR");
  const c=t.components||[];return t.status==="APPROVED"&&t.name===name&&t.language==="pt_BR"&&c.some(x=>x.type==="HEADER"&&x.format==="IMAGE")&&c.some(x=>x.type==="BODY"&&x.text===templateBody(row))&&!c.some(x=>x.type==="BUTTONS"||x.type==="FOOTER");
 }
+function localClock(now){const p=Object.fromEntries(new Intl.DateTimeFormat("en-GB",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",hourCycle:"h23"}).formatToParts(now).map(x=>[x.type,x.value]));return {today:p.year+"-"+p.month+"-"+p.day,hour:Number(p.hour)}}
+function selfTest(){
+ const m={ativo:true,consentimento:true,dataConsentimento:"2026-12-01",registroConsentimento:"test-only",telefone:"11912345678"};
+ const row={id:"mock",data:m}, duplicate={id:"mock2",data:{...m,telefone:"+55 11 91234-5678"}};
+ const n={situacao:"AGUARDANDO_APROVACAO",aprovado:true,dataEnvio:"2027-01-14",horaEnvio:"08:00",modeloWhatsApp:"ile_2027_caboclo_15dias",arte:"https://static.wixstatic.com/media/test.png"};
+ const cases=[
+ ["consent",()=>assert.equal(eligible(m),true)],
+ ["no consent",()=>assert.equal(eligible({...m,consentimento:false}),false)],
+ ["cancelled",()=>assert.equal(eligible({...m,cancelamento:"2026-12-02"}),false)],
+ ["inactive",()=>assert.equal(eligible({...m,ativo:false}),false)],
+ ["missing proof",()=>assert.equal(eligible({...m,registroConsentimento:""}),false)],
+ ["valid recipient",()=>assert.equal(recipients([row]).length,1)],
+ ["duplicate recipient",()=>assert.equal(recipients([row,duplicate]).length,0)],
+ ["invalid number",()=>assert.equal(phone({telefone:"123"}),null)],
+ ["due notice",()=>assert.equal(due(n,"2027-01-14"),true)],
+ ["unapproved notice",()=>assert.equal(due({...n,aprovado:false},"2027-01-14"),false)],
+ ["wrong day",()=>assert.equal(due(n,"2027-01-15"),false)],
+ ["wrong hour",()=>assert.equal(due({...n,horaEnvio:"09:00"},"2027-01-14"),false)],
+ ["untrusted image",()=>assert.equal(due({...n,arte:"https://example.com/test.png"},"2027-01-14"),false)],
+ ["local time",()=>assert.deepEqual(localClock(new Date("2027-01-14T11:00:00Z")),{today:"2027-01-14",hour:8})],
+ ["local midnight",()=>assert.deepEqual(localClock(new Date("2027-01-14T02:59:00Z")),{today:"2027-01-13",hour:23})],
+ ["notice link",()=>assert.ok(noticeLink("ile-2027-0-0").includes("obrigacao=caboclo&aviso=15"))]
+ ];for(const [,test] of cases)test();console.log(JSON.stringify({mode:"offline-self-test",passed:cases.length,total:cases.length,networkRequests:0}));
+}
 async function main(){
  if(!env.ILE_WIX_API_KEY)throw Error("WIX_KEY_MISSING");
- const now=new Date(),today=new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).format(now);
- const hour=Number(new Intl.DateTimeFormat("en-GB",{timeZone:"America/Sao_Paulo",hour:"2-digit",hourCycle:"h23"}).format(now));
+ const {today,hour}=localClock(new Date());
  const notices=(await query("IleInformativos")).filter(x=>due(x.data,today));
  const members=await query("IleMembros"),targets=recipients(members);
  console.log(JSON.stringify({mode:live?"live":"dry-run",date:today,eligibleNotices:notices.length,eligibleRecipients:targets.length}));
@@ -60,4 +84,5 @@ async function main(){
   }
  }
 }
-main().catch(e=>{console.error("ILE:",String(e.message).replace(/[^A-Z0-9_]/g,"").slice(0,80));process.exitCode=1});
+if(process.argv.includes("--self-test"))selfTest();
+else main().catch(e=>{console.error("ILE:",String(e.message).replace(/[^A-Z0-9_]/g,"").slice(0,80));process.exitCode=1});
