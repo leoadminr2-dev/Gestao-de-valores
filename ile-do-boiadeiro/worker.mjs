@@ -66,7 +66,26 @@ async function main(){
  const notices=(await query("IleInformativos")).filter(x=>due(x.data,today));
  const members=await query("IleMembros"),targets=recipients(members);
  console.log(JSON.stringify({mode:live?"live":"dry-run",date:today,eligibleNotices:notices.length,eligibleRecipients:targets.length}));
- if(!live)return;
+ if(!live){
+  // Auditoria somente leitura da conta Meta efetivamente usada pelo Romeu.
+  try {
+   await verifySender();
+   const linked=(await query("IleInformativos")).filter(x=>/^ile_2027_[a-z0-9_]+$/.test(x.data.modeloWhatsApp||""));
+   const statuses={};let matches=0;
+   for(let i=0;i<linked.length;i+=4){
+    const batch=await Promise.allSettled(linked.slice(i,i+4).map(async row=>{
+     const t=await findTemplate(row.data.modeloWhatsApp);
+     if(!t)return {status:"NOT_FOUND",matches:false};
+     const c=t.components||[];
+     const match=c.some(x=>x.type==="HEADER"&&x.format==="IMAGE")&&c.some(x=>x.type==="BODY"&&x.text===templateBody(row))&&!c.some(x=>x.type==="BUTTONS"||x.type==="FOOTER");
+     return {status:/^[A-Z_]+$/.test(t.status||"")?t.status:"UNKNOWN",matches:match};
+    }));
+    for(const r of batch){const v=r.status==="fulfilled"?r.value:{status:"QUERY_ERROR",matches:false};statuses[v.status]=(statuses[v.status]||0)+1;if(v.matches)matches++;}
+   }
+   console.log("ILE_META_APPROVAL_AUDIT "+JSON.stringify({senderMatched:true,total:linked.length,statuses,contentMatches:matches}));
+  }catch(e){console.log("ILE_META_APPROVAL_AUDIT "+JSON.stringify({senderMatched:false,error:/^[A-Z_0-9]+$/.test(e.message||"")?e.message:"QUERY_FAILED"}));}
+  return;
+ }
  if(hour!==8||env.ILE_INBOUND_ROUTING_CONFIRMED!=="true"||env.ILE_SENDER_PROFILE_CONFIRMED!=="true" )throw Error("LIVE_PREREQUISITES_MISSING");
  await verifySender();
  for(const notice of notices){
