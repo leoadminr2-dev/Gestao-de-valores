@@ -19,7 +19,7 @@ function checkDrafts(){
 }
 async function request(path,method='GET',body){
  const r=await fetch('https://api.ycloud.com/v2/whatsapp/'+path,{method,headers:{'X-API-Key':key,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(20000)});
- if(r.status===404&&method==='GET')return null;
+ if(r.status===404&&method==='GET'&&path.startsWith('templates/'))return null;
  if(!r.ok)throw Error('PROVIDER_HTTP_'+r.status);
  return r.json();
 }
@@ -30,14 +30,14 @@ async function main(){
  const base='phoneNumbers/'+encodeURIComponent(waba)+'/'+encodeURIComponent(sender);
  const phone=await request(base);
  const profile=await request(base+'/profile');
- if(!phone||!profile||phone.wabaId!==waba||phone.phoneNumber!==sender)throw Error('SENDER_NOT_VERIFIED');
+ if(!phone||!profile||phone.wabaId!==waba||phone.phoneNumber!==sender)throw Error('SENDER_ACCOUNT_MISMATCH');
  const compatible=phone.codeVerificationStatus==='VERIFIED'&&['APPROVED','AVAILABLE_WITHOUT_REVIEW'].includes(profile.nameStatus)&&env.ILE_SENDER_PROFILE_CONFIRMED==='true'&&!!env.ILE_EXPECTED_VERIFIED_NAME&&profile.verifiedName===env.ILE_EXPECTED_VERIFIED_NAME;
  console.log(JSON.stringify({senderLocated:true,codeVerification:phone.codeVerificationStatus,quality:phone.qualityRating,profileStatus:profile.nameStatus,identityConfirmed:compatible,mode:submit?'submit_templates_only':'audit'}));
  if(submit&&(!compatible||env.ILE_TEMPLATE_SUBMISSION_ENABLED!=='true'||approved.size===0))throw Error('SUBMISSION_NOT_AUTHORIZED');
  for(const item of cfg.templates){
   const s=item.submission;
   const existing=await request('templates/'+encodeURIComponent(waba)+'/'+encodeURIComponent(s.name)+'/'+encodeURIComponent(s.language));
-  if(existing){const b=existing.components?.find(c=>c.type==='BODY'),h=existing.components?.find(c=>c.type==='HEADER');console.log(JSON.stringify({name:s.name,status:existing.status,contentMatches:b?.text===s.components[1].text&&h?.format==='IMAGE'}));continue}
+  if(existing){const b=existing.components?.find(c=>c.type==='BODY'),h=existing.components?.find(c=>c.type==='HEADER');const contentMatches=existing.name===s.name&&existing.language===s.language&&b?.text===s.components[1].text&&h?.format==='IMAGE'&&!existing.components?.some(c=>c.type==='BUTTONS'||c.type==='FOOTER');console.log(JSON.stringify({name:s.name,status:existing.status,contentMatches}));if(submit&&!contentMatches)process.exitCode=1;continue}
   if(!submit||!approved.has(item.informativoId)){console.log(JSON.stringify({name:s.name,status:'NOT_SUBMITTED'}));continue}
   const created=await request('templates','POST',{...s,wabaId:waba});
   console.log(JSON.stringify({name:s.name,status:created.status||'SUBMITTED'}));
