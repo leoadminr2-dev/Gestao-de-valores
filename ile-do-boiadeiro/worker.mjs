@@ -1,6 +1,7 @@
 // Ilê do Boiadeiro — worker separado, desabilitado por padrão.
 // Não lê bancos comerciais nem copia chaves. Node >=20.
 import {createHash} from "node:crypto";
+import {verifySender,findTemplate,sendTemplate} from './meta-romeu.mjs';
 import assert from "node:assert/strict";
 function eligible(m){return m.ativo===true&&m.consentimento===true&&/^\d{4}-\d{2}-\d{2}$/.test(m.dataConsentimento||"")&&!!String(m.registroConsentimento||"").trim()&&!m.cancelamento}
 function due(n,today){return n.situacao==="AGUARDANDO_APROVACAO"&&n.aprovado===true&&n.dataEnvio===today&&n.horaEnvio==="08:00"&&/^ile_[a-z0-9_]+$/.test(n.modeloWhatsApp||"")&&/^https:\/\/static\.wixstatic\.com\/media\/[a-z0-9_~.-]+\.png$/i.test(n.arte||"")}
@@ -15,7 +16,6 @@ async function api(url,headers,method="GET",body){
  if(!r.ok)throw Error("HTTP_"+r.status);return r.json();
 }
 const wix=(path,body)=>api("https://www.wixapis.com/data/v2/"+path,{Authorization:env.ILE_WIX_API_KEY,"wix-site-id":site},"POST",body);
-const yc=(path,method="GET",body)=>api("https://api.ycloud.com/v2/whatsapp/"+path,{"X-API-Key":env.ILE_YCLOUD_API_KEY},method,body);
 async function query(id){
  const all=[];for(let offset=0;offset<10000;offset+=100){const r=await wix("items/query",{dataCollectionId:id,query:{paging:{limit:100,offset}},consistentRead:true,returnTotalCount:true});if(!Array.isArray(r.dataItems))throw Error("INVALID_QUERY");all.push(...r.dataItems);if(r.dataItems.length<100)return all;}
  throw Error("LIMIT_EXCEEDED");
@@ -32,7 +32,8 @@ function noticeLink(id){
 function templateBody(row){return row.data.texto+"\n\nVeja o informativo e o checklist: "+noticeLink(row.id)+"\n\nEnviado pelo Romeu a pedido do Ilê do Boiadeiro. Para cancelar, responda SAIR ILE.";}
 async function templateVerified(row){
  const name=row.data.modeloWhatsApp;
- const t=await yc("templates/"+encodeURIComponent(env.ILE_YCLOUD_WABA_ID)+"/"+encodeURIComponent(name)+"/pt_BR");
+ const t=await findTemplate(name);
+ if(!t)return false;
  const c=t.components||[];return t.status==="APPROVED"&&t.name===name&&t.language==="pt_BR"&&c.some(x=>x.type==="HEADER"&&x.format==="IMAGE")&&c.some(x=>x.type==="BODY"&&x.text===templateBody(row))&&!c.some(x=>x.type==="BUTTONS"||x.type==="FOOTER");
 }
 function localClock(now){const p=Object.fromEntries(new Intl.DateTimeFormat("en-GB",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",hourCycle:"h23"}).formatToParts(now).map(x=>[x.type,x.value]));return {today:p.year+"-"+p.month+"-"+p.day,hour:Number(p.hour)}}
@@ -66,7 +67,8 @@ async function main(){
  const members=await query("IleMembros"),targets=recipients(members);
  console.log(JSON.stringify({mode:live?"live":"dry-run",date:today,eligibleNotices:notices.length,eligibleRecipients:targets.length}));
  if(!live)return;
- if(hour!==8||env.ILE_INBOUND_ROUTING_CONFIRMED!=="true"||env.ILE_SENDER_PROFILE_CONFIRMED!=="true"||!env.ILE_YCLOUD_API_KEY||!env.ILE_YCLOUD_WABA_ID||!/^\+\d{10,15}$/.test(env.ILE_YCLOUD_SENDER_NUMBER||""))throw Error("LIVE_PREREQUISITES_MISSING");
+ if(hour!==8||env.ILE_INBOUND_ROUTING_CONFIRMED!=="true"||env.ILE_SENDER_PROFILE_CONFIRMED!=="true" )throw Error("LIVE_PREREQUISITES_MISSING");
+ await verifySender();
  for(const notice of notices){
   if(!await templateVerified(notice))continue;
   for(const member of targets){
@@ -78,7 +80,7 @@ async function main(){
    try{await record(id,data,true)}catch{continue} // existência ou erro = não enviar
    let accepted;
    try{
-    accepted=await yc("messages/sendDirectly","POST",{from:env.ILE_YCLOUD_SENDER_NUMBER,to:member.phone,type:"template",externalId:id,template:{name:notice.data.modeloWhatsApp,language:{code:"pt_BR"},components:[{type:"header",parameters:[{type:"image",image:{link:notice.data.arte}}]}]}});
+    accepted=await sendTemplate(member.phone,{name:notice.data.modeloWhatsApp,language:{code:"pt_BR"},components:[{type:"header",parameters:[{type:"image",image:{link:notice.data.arte}}]}]});
    }catch{await record(id,{...data,situacao:"REVISAR_ENVIO",erro:"PROVIDER_RESULT_UNKNOWN"});continue}
    await record(id,{...data,situacao:"ACEITO_PROVEDOR",idProvedor:String(accepted.id||""),dataEnvio:{$date:new Date().toISOString()}});
   }
