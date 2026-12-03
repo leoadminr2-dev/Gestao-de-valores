@@ -472,6 +472,11 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
       }
       for(const m of (value.messages||[]).slice(0,20)){
         const from=String(m.from||'').replace(/\D/g,'');
+        if(m.type==='text'&&m.id&&String(m.text?.body||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().replace(/\s+/g,' ').toUpperCase()==='SAIR ILE'){
+          try{await cancelIleMember(env,from);accepted++;console.info('ILE opt-out processed');}
+          catch{errors++;console.warn('ILE opt-out requires retry');}
+          continue;
+        }
         const isAudio=m.type==='audio'&&!!m.audio?.id;
         if(!allowed.has(from)||!m.id||!(isAudio||(m.type==='text'&&m.text?.body))||env.OUTBOUND_ENABLED!=='true'||!ready()||!store){ignored++;continue;}
         if(isAudio&&(audioInFlight.has(m.id)||audioBusy)){
@@ -511,6 +516,40 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
     return json(errors?500:200,{ok:errors===0,accepted,ignored,errors});
   };
 }
+// Isolated opt-out for the Ilê list; only called after verified Meta webhook signature and sender.
+export async function cancelIleMember(env, from, requestFetch=fetch) {
+  if(!/^55[1-9]\d9\d{8}$/.test(from))return 0;
+  if(!env.ILE_WIX_API_KEY)throw Error('ILE_WIX_KEY_MISSING');
+  const site='7b167eea-7367-4a49-9c3b-390d84a2a1f6';
+  const call=async(path,body)=>{
+    const r=await requestFetch('https://www.wixapis.com/data/v2/'+path,{
+      method:'POST',headers:{Authorization:env.ILE_WIX_API_KEY,'wix-site-id':site,'Content-Type':'application/json'},
+      body:JSON.stringify(body),signal:AbortSignal.timeout(15000)
+    });
+    if(!r.ok)throw Error('ILE_WIX_HTTP_'+r.status);
+    return r.json();
+  };
+  const normalize=x=>{let n=String(x||'').replace(/[^0-9]/g,'');return n.length===11?'55'+n:n;};
+  const selected=[];
+  let complete=false;
+  for(let offset=0;offset<10000;offset+=100){
+    const r=await call('items/query',{dataCollectionId:'IleMembros',query:{paging:{limit:100,offset}},consistentRead:true});
+    if(!Array.isArray(r.dataItems))throw Error('ILE_INVALID_MEMBER_QUERY');
+    for(const row of r.dataItems)if(normalize(row.data?.telefone)===from&&(row.data.ativo===true||row.data.consentimento===true||!row.data.cancelamento))selected.push(row);
+    if(r.dataItems.length<100){complete=true;break;}
+  }
+  if(!complete)throw Error('ILE_MEMBER_LIMIT');
+  if(!selected.length)return 0;
+  const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  const dataItems=selected.map(row=>{
+    const {_id,_createdDate,_updatedDate,_owner,...data}=row.data;
+    return {id:row.id,data:{...data,ativo:false,consentimento:false,cancelamento:data.cancelamento||today}};
+  });
+  const result=await call('bulk/items/update',{dataCollectionId:'IleMembros',dataItems,returnEntity:false});
+  if(result.bulkActionMetadata?.totalSuccesses!==dataItems.length||result.bulkActionMetadata?.totalFailures!==0)throw Error('ILE_CANCEL_WRITE_FAILED');
+  return dataItems.length;
+}
+
 export function startServer(env=process.env,opts={}){
   const handle=createHandler(env,opts);
   const server=http.createServer(async(req,res)=>{
