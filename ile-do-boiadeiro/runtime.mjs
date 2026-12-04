@@ -133,6 +133,25 @@ export function ileRuntime(pool) {
       await pool.query("UPDATE "+table+" SET state=$2,detail=$3,updated_at=now() WHERE id=$1 AND state='processing'",[job.id,['sent','already_sent'].includes(result)?'completed':'needs_review','WELCOME_'+result.toUpperCase()]);
       return;
     }
+    if (job.kind === 'owner_test' && ['ile-validated-text-2961', 'ile-validated-audio-2961'].includes(job.id)) {
+      if (process.env.OUTBOUND_ENABLED !== 'true') throw Error('OUTBOUND_DISABLED');
+      const members = await welcomeRows('IleMembros');
+      const member = members.find(row => row.id === recoveryMember);
+      if (!member || !welcomeEligible(member, members) || welcomePhone(member).replace(/^\+/, '') !== '5521982342961') throw Error('RECIPIENT_MISMATCH');
+      const media = job.id === 'ile-validated-audio-2961'
+        ? {type: 'audio', audio: {link: 'https://music.wixstatic.com/mp3/df7a2f_e95b1c7465ac4c8197ef2d72b6407933.mp3'}}
+        : {type: 'text', text: {body: 'Boa noite, Tatiana! Que a paz acompanhe sua família e que a esperança se renove a cada manhã. Este é o teste de O Chamado, do Ilê do Boiadeiro. Axé!'}};
+      const response = await fetch('https://graph.facebook.com/v25.0/1472253825969581/messages', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+        headers: {Authorization: 'Bearer ' + (process.env.ILE_META_ACCESS_TOKEN || process.env.META_ACCESS_TOKEN), 'Content-Type': 'application/json'},
+        body: JSON.stringify({messaging_product: 'whatsapp', to: welcomePhone(member), biz_opaque_callback_data: job.id, ...media})
+      });
+      const result = await response.json();
+      if (!response.ok) throw Error('META_CODE_' + Number(result.error?.code || 0));
+      if (!result.messages?.[0]?.id) throw Error('MESSAGE_ID_MISSING');
+      await pool.query(`UPDATE ${table} SET state='accepted', provider_id=$2, updated_at=now() WHERE id=$1 AND state='processing'`, [job.id, result.messages[0].id]);
+      return;
+    }
     if(job.kind==='owner_test'){
       if(process.env.OUTBOUND_ENABLED!=='true')throw Error('OUTBOUND_DISABLED');
       const id=await sendOwnerTest(job.id);
