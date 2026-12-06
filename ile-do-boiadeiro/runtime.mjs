@@ -113,6 +113,16 @@ async function deliverWelcomeText(row,contextId){
 }
 
 export function ileRuntime(pool) {
+  // O Chamado was retired by its owner. Leave the shared Romeu paths intact.
+  return retiredIleRuntime();
+}
+
+function retiredIleRuntime() {
+  return { start() {}, async receipt() {}, async greet() { return false; } };
+}
+
+// Historical implementation retained for an explicit rollback only.
+function archivedIleRuntime(pool) {
   let busy=false, lastSlot='';
   async function receipt(s){
     const key=s.biz_opaque_callback_data;
