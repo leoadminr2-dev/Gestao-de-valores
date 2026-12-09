@@ -3,7 +3,15 @@
  const $=id=>document.getElementById(id);
  const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const brl=c=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(Number(c||0)/100);
- const cats=['Mensalidade','Juros de mensalidade','Rifa','Evento','Pagamento de empréstimo','Juros de empréstimo','Outros'];
+ const groups=[
+ {id:'mensalidade',title:'Mensalidade',cats:['Mensalidade'],sim:['monthly'],description:'Contribuições mensais por competência.'},
+ {id:'juros-mensalidade',title:'Juros da mensalidade',cats:['Juros de mensalidade'],sim:['monthlyInterest'],description:'Valores informados para cada mês de referência.'},
+ {id:'eventos',title:'Rifas e eventos',cats:['Rifa','Evento'],sim:['raffle'],description:'Pagamentos de rifas e eventos. A reserva de números é feita na aba Eventos e rifas.'},
+ {id:'emprestimo',title:'Empréstimo / devolução',cats:['Pagamento de empréstimo'],sim:['loanPrincipal'],description:'Devolução do principal do empréstimo. A concessão de um empréstimo não é um pagamento e depende da administração.'},
+ {id:'juros-emprestimo',title:'Juros do empréstimo',cats:['Juros de empréstimo'],sim:['loanInterest'],description:'Pagamentos de juros do empréstimo, separados do principal.'}
+ ];
+ const groupFor=cat=>groups.find(g=>g.cats.includes(cat));
+ let activeCategory='';
  let data=null, selected=new Map(), correctingId='';
  let invite=new URLSearchParams(location.hash.slice(1)).get('convite')||'';
  if(!/^[a-f0-9]{64}$/.test(invite))invite='';
@@ -24,15 +32,65 @@
  $('loginForm').onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;try{
   await api('login','POST',{cpf:$('loginCpf').value,password:$('loginPassword').value});$('loginPassword').value='';await load();
  }catch(err){tell(err.message,true);}finally{btn.disabled=false;}};
- $('logout').onclick=async()=>{try{await api('logout','POST',{});}catch{}data=null;$('app').style.display='none';$('loginArea').hidden=false;authMode('login');tell('Sessão encerrada.');};
- function tab(name){for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('selected',b.dataset.tab===name);for(const x of ['payments','submit','ledger','events','profile'])$('tab-'+x).hidden=x!==name;}
+ $('logout').onclick=async()=>{try{await api('logout','POST',{});}catch{}data=null;activeCategory='';resetCorrection();$('receiptForm').reset();resetAllocations();selected.clear();tab('categories');$('app').style.display='none';$('loginArea').hidden=false;authMode('login');tell('Sessão encerrada.');};
+ function tab(name){for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('selected',b.dataset.tab===name);for(const x of ['categories','payments','submit','ledger','events','profile'])$('tab-'+x).hidden=x!==name;}
  $('tabs').onclick=e=>{const btn=e.target.closest('[data-tab]');if(btn)tab(btn.dataset.tab);};
- function allocRow(){
-  const root=document.createElement('div');root.className='item allocation';root.innerHTML='<div class="grid2"><div><label>Finalidade</label><select class="cat">'+cats.map(c=>'<option>'+esc(c)+'</option>').join('')+'</select></div><div><label>Valor (R$)</label><input class="part" inputmode="decimal" placeholder="50,00" required></div></div><div class="grid2"><div><label>Mês de referência</label><input class="month" type="month" min="2027-01" max="2027-12"></div><div><label>Nome do evento (quando necessário)</label><input class="event" maxlength="90"></div></div><div class="actions"><button type="button" class="secondary remove">Remover esta finalidade</button></div>';
-  root.querySelector('.remove').onclick=()=>{if(document.querySelectorAll('.allocation').length>1)root.remove();};
-  $('allocationList').appendChild(root);
+ function moneyInput(n){return (Number(n)/100).toFixed(2).replace('.',',');}
+ function allocations(){return [...$('allocationList').querySelectorAll('.allocation')];}
+ function syncChoices(){
+  for(const el of $('paymentChoices').querySelectorAll('input'))el.checked=allocations().some(row=>row.dataset.group===el.value);
  }
- $('addAllocation').onclick=allocRow;allocRow();
+ function paymentSummary(){
+  let total=0;const root=$('paymentSummaryLines');root.replaceChildren();
+  for(const el of allocations()){
+   let amount=0;try{amount=cents(el.querySelector('.part').value);}catch{}
+   total+=amount;const row=document.createElement('div');row.className='summary-line';
+   const label=document.createElement('span');label.textContent=el.querySelector('.cat').value+(el.querySelector('.month').value?' • '+el.querySelector('.month').value:'')+(el.querySelector('.event').value?' • '+el.querySelector('.event').value:'');
+   const value=document.createElement('b');value.textContent=brl(amount);row.append(label,value);root.append(row);
+  }
+  $('allocationTotal').textContent=brl(total);let actual=0;try{actual=cents($('amount').value);}catch{}
+  const status=$('paymentMatch');status.textContent=!allocations().length?'Selecione pelo menos uma categoria.':!actual?'Informe o valor real do depósito ou use a soma dos itens.':total===actual?'Valor do comprovante e soma dos itens conferem.':'Diferença a conferir: '+brl(Math.abs(total-actual))+'.';
+  status.style.color=actual&&total!==actual?'#842728':'';
+  $('useTotal').disabled=!total;$('useTotal').onclick=()=>{$('amount').value=moneyInput(total);paymentSummary();};
+  syncChoices();
+ }
+ function allocRow(g,initial={}){
+  if(allocations().length>=20){tell('Limite de 20 itens por comprovante.',true);syncChoices();return;}
+  const root=document.createElement('div');root.className='item allocation';root.dataset.group=g.id;
+  root.innerHTML='<div class="flex"><h3>'+esc(g.title)+'</h3><button type="button" class="secondary remove">Remover item</button></div><div class="grid2"><div class="typeField"><label>Tipo de pagamento</label><select class="cat">'+g.cats.map(cat=>'<option>'+esc(cat)+'</option>').join('')+'</select></div><div><label>Valor pago (R$)</label><input class="part" inputmode="decimal" placeholder="50,00" required></div></div><div class="grid2"><div class="monthField"><label>Mês de referência</label><input class="month" type="month" min="2027-01" max="2027-12"></div><div class="eventField"><label>Nome da rifa ou evento</label><input class="event" maxlength="90"></div></div><div class="actions"><button type="button" class="secondary more">+ Outro item desta categoria</button></div>';
+  const cat=root.querySelector('.cat'),part=root.querySelector('.part'),month=root.querySelector('.month'),event=root.querySelector('.event');
+  cat.value=g.cats.includes(initial.category)?initial.category:g.cats[0];if(initial.amountCents)part.value=moneyInput(initial.amountCents);month.value=initial.competence||'';event.value=initial.eventName||'';
+  root.querySelector('.typeField').hidden=g.cats.length===1;
+  function fields(){const isEvent=['Rifa','Evento'].includes(cat.value);root.querySelector('.eventField').hidden=!isEvent;event.required=cat.value==='Evento';month.required=['Mensalidade','Juros de mensalidade','Pagamento de empréstimo','Juros de empréstimo'].includes(cat.value);if(!isEvent)event.value='';}
+  fields();cat.onchange=()=>{fields();paymentSummary();};root.addEventListener('input',paymentSummary);root.addEventListener('change',paymentSummary);
+  root.querySelector('.remove').onclick=()=>{root.remove();paymentSummary();};root.querySelector('.more').onclick=()=>allocRow(g);
+  $('allocationList').appendChild(root);paymentSummary();
+ }
+ $('paymentChoices').innerHTML=groups.map(g=>'<label class="payment-choice"><input type="checkbox" value="'+esc(g.id)+'"><span>'+esc(g.title)+'</span></label>').join('');
+ $('paymentChoices').onchange=e=>{const g=groups.find(x=>x.id===e.target.value);if(!g)return;if(e.target.checked){if(!allocations().some(r=>r.dataset.group===g.id))allocRow(g);}else{for(const r of allocations())if(r.dataset.group===g.id)r.remove();}paymentSummary();};
+ $('amount').addEventListener('input',paymentSummary);
+ function resetAllocations(){$('allocationList').replaceChildren();paymentSummary();}
+ function openPayment(id){const g=groups.find(x=>x.id===id);if(!g)return;if(!allocations().some(r=>r.dataset.group===id))allocRow(g);tab('submit');}
+ $('ledgerFilter').innerHTML='<option value="">Todas as categorias</option>'+groups.map(g=>'<option value="'+esc(g.id)+'">'+esc(g.title)+'</option>').join('')+'<option value="outros">Outros (anteriores)</option>';
+ function renderLedger(){const filter=$('ledgerFilter').value,g=groups.find(x=>x.id===filter);const lines=(data?.ledger||[]).filter(l=>!filter||(g?g.cats.includes(l.category):l.category==='Outros'));$('ledgerRows').innerHTML=lines.map(l=>'<tr><td>'+esc(new Date(l.created_at).toLocaleDateString('pt-BR'))+'</td><td>'+esc(l.category)+'</td><td>'+esc([l.competence,l.event_name].filter(Boolean).join(' • ')||'—')+'</td><td>'+brl(l.amount_cents)+'</td></tr>').join('')||'<tr><td colspan="4">Nenhum lançamento confirmado nesta categoria.</td></tr>';}
+ $('ledgerFilter').onchange=renderLedger;
+ function renderCategories(){
+  const entries=(data?.receipts||[]).flatMap(r=>(r.allocations||[]).map(a=>({...a,status:r.status,paidOn:r.paid_on})));
+  const sums=(g,status)=>(data?.categoryTotals||[]).filter(a=>g.cats.includes(a.category)&&a.status===status).reduce((n,a)=>n+Number(a.total||0),0);
+  const scenario=data?.simulation;
+  const simValue=(g,r)=>g.sim.reduce((n,k)=>n+Number(r[k]||0),0);
+  $('categoryCards').innerHTML=groups.map(g=>'<button type="button" class="category-card" data-category="'+g.id+'" aria-pressed="'+(activeCategory===g.id)+'"><strong>'+esc(g.title)+'</strong><small>Conferido</small><span class="value">'+brl(sums(g,'approved'))+'</span><small>'+brl(sums(g,'pending'))+' pendente</small></button>').join('');
+  const g=groups.find(x=>x.id===activeCategory);$('categoryDetail').hidden=!g;if(!g)return;
+  $('categoryTitle').textContent=g.title;$('categoryExplanation').textContent=g.description;$('payCategory').onclick=()=>openPayment(g.id);
+  const approved=sums(g,'approved'),pending=sums(g,'pending'),rejected=sums(g,'rejected');
+  $('categoryStats').innerHTML=[['Conferido',approved],['Pendente',pending],['Correção solicitada',rejected]].map(([label,value])=>'<div class="stat">'+esc(label)+'<strong>'+brl(value)+'</strong></div>').join('');
+  $('categoryRows').innerHTML=entries.filter(a=>g.cats.includes(a.category)).map(a=>'<tr><td>'+esc([a.competence,a.eventName].filter(Boolean).join(' • ')||String(a.paidOn).slice(0,10))+'</td><td>'+brl(a.amountCents)+'</td><td>'+status(a.status)+'</td></tr>').join('')||'<tr><td colspan="3">Nenhum pagamento informado.</td></tr>';
+  let sr=(scenario?.rows||[]).filter(r=>simValue(g,r)>0||(g.id==='emprestimo'&&Number(r.loanReceived)>0));const total=sr.reduce((n,r)=>n+simValue(g,r),0);
+  $('categorySimulation').innerHTML=scenario?.fictional?'<h3 style="margin-top:20px">Simulação — não é lançamento real</h3><p class="help">Total simulado: <strong>'+brl(total)+'</strong>'+(g.id==='emprestimo'?' • Recebido na simulação: '+brl(sr.reduce((n,r)=>n+Number(r.loanReceived||0),0)):'')+'</p><div class="scroller"><table><thead><tr><th>Mês</th><th>Pagamento simulado</th>'+(g.id==='emprestimo'?'<th>Recebido</th><th>Saldo devedor simulado</th>':'')+'</tr></thead><tbody>'+sr.map(r=>'<tr><td>'+esc(r.month)+'</td><td>'+brl(simValue(g,r))+'</td>'+(g.id==='emprestimo'?'<td>'+brl(r.loanReceived)+'</td><td>'+(r.loanClosingBalance==null?'—':brl(r.loanClosingBalance))+'</td>':'')+'</tr>').join('')+'</tbody></table></div>':'';
+ }
+ $('categoryCards').onclick=e=>{const b=e.target.closest('[data-category]');if(!b)return;activeCategory=b.dataset.category;renderCategories();$('categoryDetail').scrollIntoView({behavior:'smooth',block:'start'});};
+ $('closeCategory').onclick=()=>{activeCategory='';renderCategories();};
+ paymentSummary();
  function cents(s){
   const v=String(s||'').trim().replace(/[R$\s.]/g,'').replace(',','.');if(!/^\d+(\.\d{1,2})?$/.test(v))throw Error('Informe valores no formato 50,00.');
   const n=Math.round(Number(v)*100);if(!Number.isSafeInteger(n)||n<1)throw Error('Valor inválido.');return n;
@@ -68,16 +126,18 @@
   $('cancelCorrection').hidden=true;$('sendReceipt').textContent='Enviar comprovante';
  }
  $('cancelCorrection').onclick=()=>{
-  resetCorrection();$('receiptForm').reset();$('allocationList').replaceChildren();allocRow();
+  resetCorrection();$('receiptForm').reset();resetAllocations();
   tell('Correção cancelada. Você pode enviar um novo comprovante.');
  };
  $('receiptForm').onsubmit=async e=>{e.preventDefault();const btn=$('sendReceipt');btn.disabled=true;try{
-  const receiptFile=correctingId?{}:await prepareFile($('receiptFile').files[0]);
+  if(!document.querySelectorAll('.allocation').length)throw Error('Marque pelo menos uma categoria.');
   const amountCents=cents($('amount').value),allocations=[...document.querySelectorAll('.allocation')].map(el=>({
    category:el.querySelector('.cat').value,amountCents:cents(el.querySelector('.part').value),competence:el.querySelector('.month').value,eventName:el.querySelector('.event').value.trim()
   }));
+  if(allocations.reduce((sum,a)=>sum+a.amountCents,0)!==amountCents)throw Error('A soma dos itens deve ser igual ao valor real do depósito.');
+  const receiptFile=correctingId?{}:await prepareFile($('receiptFile').files[0]);
   await api(correctingId?'receipt/correct':'receipt','POST',{...(correctingId?{receiptId:correctingId}:{}),paidOn:$('paidOn').value,amountCents,allocations,notes:$('notes').value,...receiptFile});
-  $('receiptForm').reset();resetCorrection();$('allocationList').innerHTML='';allocRow();await load();tab('payments');tell('Informações recebidas e aguardando conferência administrativa.');
+  $('receiptForm').reset();resetCorrection();resetAllocations();await load();tab('payments');tell('Informações recebidas e aguardando conferência administrativa.');
  }catch(err){tell(err.message,true);}finally{btn.disabled=false;}};
  function status(s){return s==='approved'?'<span class="tag ok">Aprovado</span>':s==='rejected'?'<span class="tag no">Correção solicitada</span>':'<span class="tag">Pendente</span>';}
  function payments(){
@@ -103,7 +163,7 @@
   const lines=data.ledger||[], sums=new Map();
   for(const l of lines)sums.set(l.category,(sums.get(l.category)||0)+Number(l.amount_cents));
   $('ledgerByCategory').innerHTML=[...sums.entries()].map(([name,c])=>'<div class="stat">'+esc(name)+'<strong>'+brl(c)+'</strong></div>').join('')||'<p class="muted">Nenhum depósito aprovado ainda.</p>';
-  $('ledgerRows').innerHTML=lines.map(l=>'<tr><td>'+esc(new Date(l.created_at).toLocaleDateString('pt-BR'))+'</td><td>'+esc(l.category)+'</td><td>'+esc(l.competence||l.event_name||'—')+'</td><td>'+brl(l.amount_cents)+'</td></tr>').join('')||'<tr><td colspan="4">Nenhum lançamento confirmado.</td></tr>';
+  renderLedger();renderCategories();
  }
  $('receiptRows').onclick=e=>{
   const button=e.target.closest('[data-correct]');if(!button)return;
@@ -114,12 +174,8 @@
   $('paidOn').value=String(r.paid_on).slice(0,10);
   $('amount').value=(Number(r.amount_cents)/100).toFixed(2).replace('.',',');
   $('allocationList').replaceChildren();
-  for(const a of r.allocations||[]){allocRow();const el=$('allocationList').lastElementChild;
-   el.querySelector('.cat').value=a.category;
-   el.querySelector('.part').value=(Number(a.amountCents)/100).toFixed(2).replace('.',',');
-   el.querySelector('.month').value=a.competence||'';el.querySelector('.event').value=a.eventName||'';
-  }
-  if(!document.querySelectorAll('.allocation').length)allocRow();
+  for(const a of r.allocations||[]){const g=groupFor(a.category)||{id:'outros',title:'Outros (lançamento anterior)',cats:['Outros']};allocRow(g,a);}
+  paymentSummary();
   $('notes').value=r.notes||'';tab('submit');
   tell('Corrija os dados informados. A imagem original será mantida e enviada novamente para conferência.');
  };

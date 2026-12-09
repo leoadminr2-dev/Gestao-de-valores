@@ -66,10 +66,10 @@ function parseReceipt(b, requireFile = true, today = new Date().toISOString().sl
   const allocations=b.allocations.map(a=>{
     const category=String(a.category||''), part=Number(a.amountCents), competence=String(a.competence||''), eventName=String(a.eventName||'').trim();
     if(!CATEGORIES.has(category)||!Number.isSafeInteger(part)||part<1)throw fail('Finalidade ou valor incorreto.');
-    if(['Mensalidade','Juros de mensalidade'].includes(category)&&!MONTH_RE.test(competence))throw fail('Informe o mês de competência de 2027.');
-    if(category==='Evento'&&(!eventName||eventName.length>90))throw fail('Informe o nome do evento.');
+    if(['Mensalidade','Juros de mensalidade','Pagamento de empréstimo','Juros de empréstimo'].includes(category)&&!MONTH_RE.test(competence))throw fail('Informe o mês de competência de 2027.');
+    if((category==='Evento'&&!eventName)||(['Rifa','Evento'].includes(category)&&eventName.length>90))throw fail('Informe o nome do evento.');
     sum+=part;
-    return {category,amountCents:part,competence:MONTH_RE.test(competence)?competence:null,eventName:category==='Evento'?eventName:null};
+    return {category,amountCents:part,competence:MONTH_RE.test(competence)?competence:null,eventName:['Rifa','Evento'].includes(category)&&eventName?eventName:null};
   });
   if(sum!==cents)throw fail('A soma das finalidades deve corresponder exatamente ao depósito.');
   if(!requireFile) return {paidOn,cents,allocations,notes:String(b.notes||'').trim().slice(0,800)};
@@ -226,16 +226,17 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
     const m=await member(req,res,respond);if(!m)return;
     if(p==='/api/2027/me'&&req.method==='GET'){
       const db=database();
-      const [receipts,ledger,approved,events,numbers,occupied,simulation]=await Promise.all([
+      const [receipts,ledger,approved,events,numbers,occupied,simulation,categoryTotals]=await Promise.all([
         db.query('SELECT id,amount_cents,paid_on,allocations,notes,status,review_notes,submitted_at FROM cx27.receipts WHERE member_id=$1 ORDER BY submitted_at DESC LIMIT 100',[m.id]),
         db.query('SELECT category,amount_cents,competence,event_name,created_at FROM cx27.ledger WHERE member_id=$1 ORDER BY created_at DESC LIMIT 300',[m.id]),
         db.query('SELECT coalesce(sum(amount_cents),0)::bigint AS total FROM cx27.ledger WHERE member_id=$1',[m.id]),
         db.query('SELECT id,title,description,event_date,total_numbers,status FROM cx27.events ORDER BY created_at DESC LIMIT 50'),
         db.query('SELECT event_id,number FROM cx27.event_numbers WHERE member_id=$1 ORDER BY number',[m.id]),
         db.query('SELECT event_id,number FROM cx27.event_numbers'),
-        db.query('SELECT scenario FROM cx27.member_simulations WHERE member_id=$1',[m.id])
+        db.query('SELECT scenario FROM cx27.member_simulations WHERE member_id=$1',[m.id]),
+        db.query("SELECT a->>'category' AS category,r.status,coalesce(sum((a->>'amountCents')::bigint),0)::text AS total FROM cx27.receipts r CROSS JOIN LATERAL jsonb_array_elements(r.allocations) a WHERE r.member_id=$1 GROUP BY a->>'category',r.status",[m.id])
       ]);
-      respond(res,200,{member:{name:m.full_name,cpfLast4:m.cpf_last4,phone:m.phone,address:m.address},receipts:receipts.rows,ledger:ledger.rows,approvedCents:approved.rows[0].total,events:events.rows,numbers:numbers.rows,occupied:occupied.rows,simulation:simulation.rows[0]?.scenario||null});return;
+      respond(res,200,{member:{name:m.full_name,cpfLast4:m.cpf_last4,phone:m.phone,address:m.address},receipts:receipts.rows,ledger:ledger.rows,approvedCents:approved.rows[0].total,events:events.rows,numbers:numbers.rows,occupied:occupied.rows,simulation:simulation.rows[0]?.scenario||null,categoryTotals:categoryTotals.rows});return;
     }
     if(p==='/api/2027/receipt/correct'&&req.method==='POST'){
       rate(req,'receipt-correct',10);

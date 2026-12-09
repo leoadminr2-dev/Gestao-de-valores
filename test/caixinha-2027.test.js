@@ -90,3 +90,28 @@ test('convite inicial exige segredo aleatório correto e não expirado',()=>{
  assert.equal(validInvite(token,hash,'2027-01-01T00:00:00Z',now),false);
  assert.equal(validInvite(token,hash,'invalid',now),false);
 });
+
+test('pagamento combinado das cinco categorias preserva referências e total',()=>{
+ const allocations=[
+ {category:'Mensalidade',amountCents:5000,competence:'2027-02'},
+ {category:'Juros de mensalidade',amountCents:2000,competence:'2027-02'},
+ {category:'Rifa',amountCents:1000,competence:'2027-02',eventName:'Rifa fevereiro'},
+ {category:'Pagamento de empréstimo',amountCents:12500,competence:'2027-02'},
+ {category:'Juros de empréstimo',amountCents:20000,competence:'2027-02'}
+ ];
+ const base={paidOn:'2027-02-15',amountCents:40500,allocations};
+ const valid=parseReceipt(base,false,'2027-02-15');
+ assert.equal(valid.cents,40500);assert.equal(valid.allocations.length,5);
+ assert.equal(valid.allocations[2].eventName,'Rifa fevereiro');
+ assert.equal(valid.allocations[3].competence,'2027-02');
+ assert.throws(()=>parseReceipt({...base,amountCents:40501},false,'2027-02-15'),/soma/);
+ assert.throws(()=>parseReceipt({...base,allocations:allocations.map((a,i)=>i===3?{...a,competence:''}:a)},false,'2027-02-15'),/competência/);
+});
+test('portal expõe cinco categorias, seleção de pagamento e resumo único',()=>{
+ const fs=require('node:fs'),path=require('node:path');
+ const html=fs.readFileSync(path.join(__dirname,'../caixinha-2027/associado.html'),'utf8');
+ const js=fs.readFileSync(path.join(__dirname,'../caixinha-2027/associado.js'),'utf8');
+ for(const id of ['categoryCards','categoryDetail','paymentChoices','allocationList','allocationTotal','paymentSummaryLines','paymentMatch','ledgerFilter','receiptFile'])assert.ok(html.includes('id="'+id+'"'),id);
+ for(const title of ['Mensalidade','Juros da mensalidade','Rifas e eventos','Empréstimo / devolução','Juros do empréstimo'])assert.ok(js.includes(title),title);
+ assert.ok(js.includes("data?.categoryTotals"));assert.ok(js.includes("A soma dos itens deve ser igual ao valor real do depósito."));
+});
