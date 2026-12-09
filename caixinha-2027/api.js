@@ -36,6 +36,9 @@ function safeEqual(a,b) {
   if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;
   return timingSafeEqual(Buffer.from(a),Buffer.from(b));
 }
+function validInvite(token,expected,expiry,now=Date.now()) {
+  return typeof token==='string' && /^[a-f0-9]{64}$/.test(token) && typeof expected==='string' && /^[a-f0-9]{64}$/.test(expected) && Number.isFinite(Date.parse(expiry)) && now<Date.parse(expiry) && safeEqual(sha(token),expected);
+}
 function rate(req,key,limit=15) {
   const ip=String(req.headers['x-forwarded-for']||req.socket.remoteAddress||'local').split(',')[0].slice(0,80);
   const id=key+':'+ip, now=Date.now(), item=attempts.get(id)||{since:now,n:0};
@@ -115,8 +118,9 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       return;
     }
     if(p==='/api/2027/register'&&req.method==='POST'){
-      if(process.env.CAIXINHA27_REGISTRATION_OPEN!=='true')throw fail('Cadastros ainda não foram liberados pelos responsáveis.',503);
       rate(req,'register',5);const b=await bodyJson(req);
+      const invited=validInvite(b.invite,process.env.CAIXINHA27_FIRST_INVITE_HASH,process.env.CAIXINHA27_FIRST_INVITE_EXPIRY);
+      if(!invited&&process.env.CAIXINHA27_REGISTRATION_OPEN!=='true')throw fail('Cadastros ainda não foram liberados ou convite inválido.',403);
       const name=String(b.fullName||'').trim().replace(/\s+/g,' '),cpf=cpfDigits(b.cpf);
       const phone=String(b.phone||'').replace(/\D/g,''),address=String(b.address||'').trim().replace(/\s+/g,' ');
       const pwd=String(b.password||'');
@@ -126,7 +130,20 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       if(address.length<12||address.length>240)throw fail('Informe endereço completo, com número e cidade.');
       if(pwd.length<10||pwd.length>128)throw fail('Crie uma senha de 10 a 128 caracteres.');
       const salt=randomBytes(16).toString('hex');
-      await database().query('INSERT INTO cx27.members (full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash) VALUES($1,$2,$3,$4,$5,$6,$7)',[name,cpfHmac(cpf),cpf.slice(-4),phone,address,salt,passHash(pwd,salt)]);
+      const values=[name,cpfHmac(cpf),cpf.slice(-4),phone,address,salt,passHash(pwd,salt)];
+      if(invited){
+        const client=await database().connect();
+        try{
+          await client.query('BEGIN');
+          await client.query('LOCK TABLE cx27.members IN SHARE ROW EXCLUSIVE MODE');
+          const check=await client.query('SELECT EXISTS(SELECT 1 FROM cx27.members) AS used');
+          if(check.rows[0].used)throw fail('Convite inicial já utilizado. Entre com seu CPF.',409);
+          await client.query("INSERT INTO cx27.members (full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash,status,approved_at,approved_by) VALUES($1,$2,$3,$4,$5,$6,$7,'active',now(),'convite-inicial')",values);
+          await client.query('COMMIT');
+        }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
+        respond(res,201,{success:true,active:true,message:'Cadastro ativado. Entre com seu CPF e senha.'});return;
+      }
+      await database().query('INSERT INTO cx27.members (full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash) VALUES($1,$2,$3,$4,$5,$6,$7)',values);
       respond(res,201,{success:true,message:'Cadastro recebido. O acesso será liberado após a conferência dos responsáveis.'});return;
     }
     if(p==='/api/2027/login'&&req.method==='POST'){
@@ -261,4 +278,4 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
   }
   return {handle};
 }
-module.exports={createCaixinha27Api,cpfDigits,parseReceipt,fileOk,validDate,MAX_BYTES};
+module.exports={createCaixinha27Api,cpfDigits,parseReceipt,fileOk,validDate,validInvite,MAX_BYTES};
