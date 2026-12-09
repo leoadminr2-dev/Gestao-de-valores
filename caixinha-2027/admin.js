@@ -19,7 +19,7 @@
    pushSettings=await api('push');await navigator.serviceWorker.register('/sw.js',{scope:'/'});pushReg=await navigator.serviceWorker.ready;
    const sub=await pushReg.pushManager.getSubscription();
    $('enablePush').disabled=Notification.permission==='denied';$('testPush').disabled=!sub;$('disablePush').disabled=!sub;
-   pushNote((sub?'Inscrição encontrada neste aparelho. Use Ativar para confirmar o vínculo com sua conta.':'Ative neste aparelho para receber avisos.')+' • Aparelhos vinculados à sua conta: '+pushSettings.devices+'.'+(Notification.permission==='denied'?' Permissão bloqueada nas configurações do navegador.':''));
+   pushNote((sub?'Inscrição encontrada neste aparelho. Use Ativar para confirmar o vínculo com sua conta.':'Ative neste aparelho para receber avisos.')+' • Aparelhos vinculados à sua conta: '+pushSettings.devices+'. Responsáveis com aparelho cadastrado: '+pushSettings.covered+'/'+pushSettings.required+'.'+(Notification.permission==='denied'?' Permissão bloqueada nas configurações do navegador.':''));
   }catch(e){pushNote(e.message);}
  }
  $('enablePush').onclick=async()=>{
@@ -48,7 +48,7 @@
    state=await api('dashboard');$('content').hidden=false;
    if(!pushSettings)checkPush();
    const ms=state.members||[], rs=(state.receipts||[]).slice().sort((a,b)=>Number(b.status==='pending')-Number(a.status==='pending')),es=state.events||[],ns=state.numbers||[];
-   $('pendingBadge').textContent=rs.filter(x=>x.status==='pending').length+' pendente(s)';
+   $('pendingBadge').textContent=Number(state.pendingCount??rs.filter(x=>x.status==='pending').length)+' pendente(s)';
    $('members').innerHTML=ms.length?ms.map(m=>'<tr><td><strong>'+esc(m.full_name)+'</strong><br><small>CPF ***.***.'+esc(m.cpf_last4)+'</small></td><td>'+esc(m.phone)+'<br><small>'+esc(m.address)+'</small></td><td>'+esc(m.status==='pending'?'Aguardando':m.status==='active'?'Ativo':'Bloqueado')+'<br><small>'+esc(new Date(m.created_at).toLocaleDateString('pt-BR'))+'</small></td><td><div class="actions">'+
     (m.status!=='active'?'<button data-member="'+esc(m.id)+'" data-status="active">Aprovar</button>':'')+
     (m.status!=='blocked'?'<button class="danger" data-member="'+esc(m.id)+'" data-status="blocked">Bloquear</button>':'')+
@@ -63,7 +63,7 @@
      '<td><details><summary>Ver pessoas e números</summary><div style="max-height:220px;overflow:auto">'+(picked.length?picked.map(n=>esc(n.full_name)+' — '+String(n.number).padStart(3,'0')).join('<br>'):'Nenhum número ainda')+'</div></details></td>'+
      '<td><button data-event="'+esc(e.id)+'" data-eventstatus="'+(e.status==='open'?'closed':'open')+'" class="secondary">'+(e.status==='open'?'Fechar':'Reabrir')+'</button></td></tr>';
    }).join(''):'<tr><td colspan="5">Nenhum evento cadastrado.</td></tr>';
-   tell('Painel atualizado. Cadastros pendentes: '+ms.filter(x=>x.status==='pending').length+' • Comprovantes aguardando: '+rs.filter(x=>x.status==='pending').length);
+   tell('Painel atualizado. Cadastros pendentes: '+ms.filter(x=>x.status==='pending').length+' • Comprovantes aguardando: '+Number(state.pendingCount??rs.filter(x=>x.status==='pending').length));
   }catch(e){$('content').hidden=true;tell(e.message+' Acesse a Gestão de Valores com sua conta autorizada antes de voltar.',true);}
  }
  $('refresh').onclick=refresh;
