@@ -84,3 +84,11 @@ CREATE INDEX IF NOT EXISTS cx27_event_member_idx ON cx27.event_numbers(member_id
 
 -- Defesa adicional contra acesso indevido por outros papéis SQL ou APIs de dados.
 REVOKE ALL ON ALL TABLES IN SCHEMA cx27 FROM PUBLIC;
+
+-- Cenários fictícios privados; nunca integram receipts/ledger.
+CREATE TABLE IF NOT EXISTS cx27.member_simulations (
+ member_id uuid PRIMARY KEY REFERENCES cx27.members(id),
+ scenario jsonb NOT NULL,
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+REVOKE ALL ON cx27.member_simulations FROM PUBLIC;

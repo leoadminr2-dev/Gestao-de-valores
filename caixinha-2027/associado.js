@@ -83,6 +83,21 @@
  function payments(){
   const rows=data.receipts||[];$('receiptRows').innerHTML=rows.length?rows.map(r=>'<tr><td>'+esc(String(r.paid_on).slice(0,10))+'</td><td>'+brl(r.amount_cents)+'</td><td>'+esc((r.allocations||[]).map(x=>x.category).join(', '))+'</td><td>'+status(r.status)+(r.review_notes?'<small style="display:block">'+esc(r.review_notes)+'</small>':'')+(r.status==='rejected'?'<button type="button" class="secondary" data-correct="'+esc(r.id)+'" style="margin-top:7px">Corrigir informações</button>':'')+'</td></tr>').join(''):'<tr><td colspan="4">Nenhum comprovante registrado ainda.</td></tr>';
   $('approvedTotal').textContent=brl(data.approvedCents);
+  let sim=$('memberSimulation');
+  if(!sim){
+   sim=document.createElement('section');sim.id='memberSimulation';sim.className='panel';$('tab-ledger').appendChild(sim);
+  }
+  const scenario=data.simulation;
+  sim.hidden=!scenario;
+  if(scenario){
+   const rows=scenario.rows||[];
+   const keys=['monthly','monthlyInterest','raffle','loanReceived','loanPrincipal','loanInterest'];
+   const totals=Object.fromEntries(keys.map(k=>[k,rows.reduce((s,r)=>s+Number(r[k]||0),0)]));
+   const outgoing=r=>Number(r.monthly||0)+Number(r.monthlyInterest||0)+Number(r.raffle||0)+Number(r.loanPrincipal||0)+Number(r.loanInterest||0);
+   const paid=rows.reduce((s,r)=>s+outgoing(r),0);
+   sim.innerHTML='<h2>'+esc(scenario.title)+'</h2><p class="help"><strong>SIMULAÇÃO — sem efeito financeiro.</strong> '+esc(scenario.assumptions)+'</p><div class="grid3"><div class="stat">Total de pagamentos fictícios<strong>'+brl(paid)+'</strong></div><div class="stat">Empréstimo recebido<strong>'+brl(totals.loanReceived)+'</strong></div><div class="stat">Saída líquida simulada<strong>'+brl(paid-totals.loanReceived)+'</strong></div></div><div class="scroller"><table><thead><tr><th>Mês</th><th>Mensalidade</th><th>Juros mensalidade</th><th>Rifa</th><th>Empréstimo recebido</th><th>Principal devolvido</th><th>Juros empréstimo</th><th>Pago no mês</th></tr></thead><tbody>'+rows.map(r=>'<tr><td>'+esc(r.month)+'</td>'+keys.map(k=>'<td>'+brl(r[k])+'</td>').join('')+'<td>'+brl(outgoing(r))+'</td></tr>').join('')+'<tr><th>Total</th>'+keys.map(k=>'<td><strong>'+brl(totals[k])+'</strong></td>').join('')+'<td><strong>'+brl(paid)+'</strong></td></tr></tbody></table></div>';
+  }else sim.replaceChildren();
+
   $('pendingCount').textContent=rows.filter(x=>x.status==='pending').length;
   $('numbersCount').textContent=(data.numbers||[]).length;
   const lines=data.ledger||[], sums=new Map();
