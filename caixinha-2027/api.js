@@ -3,6 +3,7 @@
 const { Pool } = require('pg');
 const { randomBytes, createHash, createHmac, scryptSync, timingSafeEqual } = require('node:crypto');
 const {vapid,validatedSubscription,send,createPush}=require('./push');
+const fin=require('./finance');
 const MAX_BYTES = 1024 * 1024;
 const CATEGORIES = new Set(['Mensalidade','Juros de mensalidade','Rifa','Evento','Pagamento de empréstimo','Juros de empréstimo','Outros']);
 const ID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -58,19 +59,23 @@ function validDate(s) {
   const d=new Date(s+'T12:00:00Z');
   return !Number.isNaN(d.getTime())&&d.toISOString().slice(0,10)===s;
 }
-function parseReceipt(b, requireFile = true, today = new Date().toISOString().slice(0,10)) {
+function parseReceipt(b, requireFile = true, today = fin.today()) {
+  if(!b||typeof b!=='object')throw fail('Comprovante inválido.');
   const paidOn=String(b.paidOn||''), cents=Number(b.amountCents);
   if(!validDate(paidOn)||paidOn>today) throw fail('Informe a data válida do pagamento de 2027.');
   if(!Number.isSafeInteger(cents)||cents<1||cents>20000000)throw fail('Valor inválido.');
   if(!Array.isArray(b.allocations)||!b.allocations.length||b.allocations.length>20)throw fail('Informe de 1 a 20 finalidades.');
   let sum=0;
   const allocations=b.allocations.map(a=>{
+    if(!a||typeof a!=='object')throw fail('Finalidade inválida.');
     const category=String(a.category||''), part=Number(a.amountCents), competence=String(a.competence||''), eventName=String(a.eventName||'').trim();
     if(!CATEGORIES.has(category)||!Number.isSafeInteger(part)||part<1)throw fail('Finalidade ou valor incorreto.');
     if(['Mensalidade','Juros de mensalidade','Pagamento de empréstimo','Juros de empréstimo'].includes(category)&&!MONTH_RE.test(competence))throw fail('Informe o mês de competência de 2027.');
     if((category==='Evento'&&!eventName)||(['Rifa','Evento'].includes(category)&&eventName.length>90))throw fail('Informe o nome do evento.');
+    const loanId=fin.LOAN_CATEGORIES.includes(category)&&a.loanId?String(a.loanId):null;
+    if(loanId&&!ID_RE.test(loanId))throw fail('Empréstimo inválido.');
     sum+=part;
-    return {category,amountCents:part,competence:MONTH_RE.test(competence)?competence:null,eventName:['Rifa','Evento'].includes(category)&&eventName?eventName:null};
+    return {loanId,category,amountCents:part,competence:MONTH_RE.test(competence)?competence:null,eventName:['Rifa','Evento'].includes(category)&&eventName?eventName:null};
   });
   if(sum!==cents)throw fail('A soma das finalidades deve corresponder exatamente ao depósito.');
   if(!requireFile) return {paidOn,cents,allocations,notes:String(b.notes||'').trim().slice(0,800)};
@@ -116,7 +121,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
   async function route(req,res,url) {
     const p=url.pathname;
     if(p==='/api/2027/ready'&&req.method==='GET'){
-      try{const q=await database().query("SELECT current_database() AS db, count(*)::int AS tables FROM information_schema.tables WHERE table_schema='cx27' AND table_name IN ('members','sessions','receipts','ledger','events','event_numbers')"); if(q.rows[0].db!=='caixinha_2027'||q.rows[0].tables!==6)throw fail('Banco 2027 incompleto.',503);respond(res,200,{ready:true,registrationOpen:process.env.CAIXINHA27_REGISTRATION_OPEN==='true'});}
+      try{const q=await database().query("SELECT current_database() AS db, count(*)::int AS tables FROM information_schema.tables WHERE table_schema='cx27' AND table_name IN ('members','sessions','receipts','ledger','events','event_numbers','member_simulations','admin_push_devices','admin_push_queue','monthly_obligations','loans','loan_interest_due','audit_log','password_resets')"); if(q.rows[0].db!=='caixinha_2027'||q.rows[0].tables!==14)throw fail('Banco 2027 incompleto.',503);respond(res,200,{ready:true,registrationOpen:process.env.CAIXINHA27_REGISTRATION_OPEN==='true'});}
       catch{respond(res,503,{ready:false});}
       return;
     }
@@ -149,6 +154,23 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       await database().query('INSERT INTO cx27.members (full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash) VALUES($1,$2,$3,$4,$5,$6,$7)',values);
       respond(res,201,{success:true,message:'Cadastro recebido. O acesso será liberado após a conferência dos responsáveis.'});return;
     }
+    if(p==='/api/2027/password/reset'&&req.method==='POST'){
+      rate(req,'password-reset',5);
+      const b=await bodyJson(req),token=String(b.token||''),pwd=String(b.password||'');
+      if(!/^[a-f0-9]{64}$/.test(token)||pwd.length<10||pwd.length>128)throw fail('Convite inválido ou senha fora do padrão.');
+      await fin.transaction(database(),async db=>{
+        const q=await db.query("SELECT member_id FROM cx27.password_resets WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now()",[sha(token)]);
+        if(!q.rowCount)throw fail('Convite expirado ou já utilizado.',403);
+        const m=await fin.memberLock(db,q.rows[0].member_id);if(m.status!=='active')throw fail('Cadastro não está ativo.',403);
+        const claimed=await db.query('UPDATE cx27.password_resets SET used_at=now() WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now() RETURNING member_id',[sha(token)]);
+        if(!claimed.rowCount)throw fail('Convite expirado ou já utilizado.',403);
+        const salt=randomBytes(16).toString('hex');await db.query('UPDATE cx27.members SET password_salt=$2,password_hash=$3 WHERE id=$1',[m.id,salt,passHash(pwd,salt)]);
+        await db.query('UPDATE cx27.password_resets SET used_at=now() WHERE member_id=$1 AND used_at IS NULL',[m.id]);
+        await db.query('DELETE FROM cx27.sessions WHERE member_id=$1',[m.id]);
+        await fin.audit(db,'member',m.id,'password-reset','associated-member');
+      });
+      setCookie(res,'',0);respond(res,200,{success:true});return;
+    }
     if(p==='/api/2027/login'&&req.method==='POST'){
       rate(req,'login',12);const b=await bodyJson(req),cpf=cpfDigits(b.cpf),pwd=String(b.password||'');
       if(!cpf||pwd.length>128){respond(res,401,{error:'CPF ou senha inválidos.'});return;}
@@ -177,7 +199,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
         const b=await bodyJson(req),s=validatedSubscription(b.subscription),db=database();
         const q=await db.query("INSERT INTO cx27.admin_push_devices(admin_email,endpoint,subscription) SELECT $1,$2,$3::jsonb WHERE (SELECT count(*) FROM cx27.admin_push_devices WHERE admin_email=$1)<8 OR EXISTS(SELECT 1 FROM cx27.admin_push_devices WHERE endpoint=$2 AND admin_email=$1) ON CONFLICT(endpoint) DO UPDATE SET subscription=EXCLUDED.subscription,updated_at=now() WHERE cx27.admin_push_devices.admin_email=EXCLUDED.admin_email RETURNING id",[email,s.endpoint,JSON.stringify(s)]);
         if(!q.rowCount)throw fail('Limite de aparelhos ou inscrição vinculada ao outro responsável. Desative a inscrição anterior.',409);
-        respond(res,200,{success:true});return;
+        push.kick();respond(res,200,{success:true});return;
       }
       if(p==='/api/2027/admin/push/test'&&req.method==='POST'){
         const b=await bodyJson(req),s=validatedSubscription(b.subscription);
@@ -192,11 +214,29 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
         await database().query('DELETE FROM cx27.admin_push_devices WHERE admin_email=$1 AND endpoint=$2',[email,s.endpoint]);
         respond(res,200,{success:true});return;
       }
+      if(p==='/api/2027/admin/finance'&&req.method==='GET'){respond(res,200,await fin.dashboard(database()));return;}
+      if(p==='/api/2027/admin/obligations'&&req.method==='POST'){respond(res,200,await fin.setObligations(database(),await bodyJson(req),email));return;}
+      if(p==='/api/2027/admin/loan'&&req.method==='POST'){respond(res,201,await fin.issueLoan(database(),await bodyJson(req),email));return;}
+      if(p==='/api/2027/admin/loan-interest'&&req.method==='POST'){respond(res,200,await fin.setLoanInterest(database(),await bodyJson(req),email));return;}
+      if(p==='/api/2027/admin/password-reset'&&req.method==='POST'){
+        const b=await bodyJson(req);if(!ID_RE.test(String(b.memberId||''))||b.identityConfirmed!==true)throw fail('Confirme a identidade presencialmente ou por contato conhecido.');
+        const token=randomBytes(32).toString('hex');
+        await fin.transaction(database(),async db=>{
+          const m=await fin.memberLock(db,b.memberId);if(m.status!=='active')throw fail('Cadastro não está ativo.',409);
+          await db.query('UPDATE cx27.password_resets SET used_at=now() WHERE member_id=$1 AND used_at IS NULL',[m.id]);
+          await db.query("INSERT INTO cx27.password_resets(token_hash,member_id,expires_at,created_by) VALUES($1,$2,now()+interval '30 minutes',$3)",[sha(token),m.id,email]);
+          await fin.audit(db,'member',m.id,'password-reset-issued',email);
+        });
+        respond(res,200,{url:'https://gestao-de-valores-particular.onrender.com/caixinha-2027#redefinir='+token,expiresMinutes:30});return;
+      }
+      if(p==='/api/2027/admin/audit'&&req.method==='GET'){
+        const q=await database().query('SELECT entity,entity_id,action,actor,details,created_at FROM cx27.audit_log ORDER BY id DESC LIMIT 200');respond(res,200,{entries:q.rows});return;
+      }
       if(p==='/api/2027/admin/dashboard'&&req.method==='GET'){
         push.kick();
         const db=database(),[members,receipts,events,numbers,pending]=await Promise.all([
           db.query('SELECT id,full_name,cpf_last4,phone,address,status,created_at,approved_at FROM cx27.members ORDER BY created_at DESC LIMIT 500'),
-          db.query('SELECT r.id,r.member_id,m.full_name,r.paid_on,r.amount_cents,r.allocations,r.status,r.notes,r.review_notes,r.submitted_at,r.reviewed_by FROM cx27.receipts r JOIN cx27.members m ON m.id=r.member_id ORDER BY (r.status=\'pending\') DESC,r.submitted_at DESC LIMIT 600'),
+          db.query('SELECT r.id,r.member_id,m.full_name,r.paid_on,r.amount_cents,r.allocations,r.status,r.notes,r.review_notes,r.submitted_at,r.reviewed_by,r.bank_reference FROM cx27.receipts r JOIN cx27.members m ON m.id=r.member_id ORDER BY (r.status=\'pending\') DESC,r.submitted_at DESC LIMIT 600'),
           db.query('SELECT * FROM cx27.events ORDER BY created_at DESC LIMIT 80'),
           db.query('SELECT n.event_id,n.number,n.member_id,m.full_name FROM cx27.event_numbers n JOIN cx27.members m ON m.id=n.member_id ORDER BY n.event_id,n.number LIMIT 10000'),
           db.query("SELECT count(*)::int AS total FROM cx27.receipts WHERE status='pending'")
@@ -206,9 +246,12 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       if(p==='/api/2027/admin/member'&&req.method==='POST'){
         const b=await bodyJson(req);
         if(!ID_RE.test(String(b.memberId||''))||!['active','blocked'].includes(b.status))throw fail('Dados inválidos.');
-        const q=await database().query('UPDATE cx27.members SET status=$2,approved_at=CASE WHEN $2=\'active\' THEN now() ELSE approved_at END,approved_by=$3 WHERE id=$1 RETURNING id,status',[b.memberId,b.status,a.email]);
-        if(b.status==='blocked')await database().query('DELETE FROM cx27.sessions WHERE member_id=$1',[b.memberId]);
-        respond(res,q.rowCount?200:404,{success:q.rowCount>0});return;
+        await fin.transaction(database(),async db=>{
+          const before=await fin.memberLock(db,b.memberId);
+          await db.query("UPDATE cx27.members SET status=$2,approved_at=CASE WHEN $2='active' THEN now() ELSE approved_at END,approved_by=$3 WHERE id=$1",[b.memberId,b.status,a.email]);
+          if(b.status==='blocked')await db.query('DELETE FROM cx27.sessions WHERE member_id=$1',[b.memberId]);
+          await fin.audit(db,'member',b.memberId,'status',email,{before:before.status,after:b.status});
+        });respond(res,200,{success:true});return;
       }
       if(p==='/api/2027/admin/review'&&req.method==='POST'){
         const b=await bodyJson(req),id=String(b.receiptId||''),decision=String(b.decision||''),notes=String(b.notes||'').trim();
@@ -216,14 +259,17 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
         const client=await database().connect();
         try {
           await client.query('BEGIN');
-          const q=await client.query('SELECT id,member_id,allocations,status FROM cx27.receipts WHERE id=$1 FOR UPDATE',[id]);
+          const q=await client.query('SELECT id,member_id,allocations,status,paid_on::text,amount_cents,file_sha256 FROM cx27.receipts WHERE id=$1 FOR UPDATE',[id]);
           if(!q.rowCount||q.rows[0].status!=='pending')throw fail('Comprovante inexistente ou já conferido.',409);
           const r=q.rows[0];
+          const bankRef=decision==='approved'?fin.bankReference(b.bankReference):null;
           if(decision==='approved'){
-            for(const [i,line] of r.allocations.entries()) await client.query('INSERT INTO cx27.ledger (member_id,receipt_id,line_index,category,amount_cents,competence,event_name,approved_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
-              [r.member_id,r.id,i,line.category,line.amountCents,line.competence,line.eventName,a.email]);
+            await fin.validateApproval(client,r);
+            for(const [i,line] of r.allocations.entries()) await client.query('INSERT INTO cx27.ledger (member_id,receipt_id,line_index,category,amount_cents,competence,event_name,approved_by,loan_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+              [r.member_id,r.id,i,line.category,line.amountCents,line.competence,line.eventName,a.email,line.loanId||null]);
           }
-          await client.query('UPDATE cx27.receipts SET status=$2,review_notes=$3,reviewed_at=now(),reviewed_by=$4 WHERE id=$1',[id,decision,notes,a.email]);
+          await client.query('UPDATE cx27.receipts SET status=$2,review_notes=$3,reviewed_at=now(),reviewed_by=$4,bank_reference=$5 WHERE id=$1',[id,decision,notes,a.email,bankRef]);
+          await fin.audit(client,'receipt',id,decision,email,{notes,amountCents:r.amount_cents,allocations:r.allocations,bankReference:bankRef});
           await client.query('COMMIT');
           respond(res,200,{success:true,status:decision,recorded:decision==='approved'});
         } catch(e){await client.query('ROLLBACK');throw e;}
@@ -256,7 +302,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
     const m=await member(req,res,respond);if(!m)return;
     if(p==='/api/2027/me'&&req.method==='GET'){
       const db=database();
-      const [receipts,ledger,approved,events,numbers,occupied,simulation,categoryTotals]=await Promise.all([
+      const [receipts,ledger,approved,events,numbers,occupied,simulation,categoryTotals,finance]=await Promise.all([
         db.query('SELECT id,amount_cents,paid_on,allocations,notes,status,review_notes,submitted_at FROM cx27.receipts WHERE member_id=$1 ORDER BY submitted_at DESC LIMIT 100',[m.id]),
         db.query('SELECT category,amount_cents,competence,event_name,created_at FROM cx27.ledger WHERE member_id=$1 ORDER BY created_at DESC LIMIT 300',[m.id]),
         db.query('SELECT coalesce(sum(amount_cents),0)::bigint AS total FROM cx27.ledger WHERE member_id=$1',[m.id]),
@@ -264,24 +310,28 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
         db.query('SELECT event_id,number FROM cx27.event_numbers WHERE member_id=$1 ORDER BY number',[m.id]),
         db.query('SELECT event_id,number FROM cx27.event_numbers'),
         db.query('SELECT scenario FROM cx27.member_simulations WHERE member_id=$1',[m.id]),
-        db.query("SELECT a->>'category' AS category,r.status,coalesce(sum((a->>'amountCents')::bigint),0)::text AS total FROM cx27.receipts r CROSS JOIN LATERAL jsonb_array_elements(r.allocations) a WHERE r.member_id=$1 GROUP BY a->>'category',r.status",[m.id])
+        db.query("SELECT a->>'category' AS category,r.status,coalesce(sum((a->>'amountCents')::bigint),0)::text AS total FROM cx27.receipts r CROSS JOIN LATERAL jsonb_array_elements(r.allocations) a WHERE r.member_id=$1 GROUP BY a->>'category',r.status",[m.id]),fin.getFinance(db,m.id)
       ]);
-      respond(res,200,{member:{name:m.full_name,cpfLast4:m.cpf_last4,phone:m.phone,address:m.address},receipts:receipts.rows,ledger:ledger.rows,approvedCents:approved.rows[0].total,events:events.rows,numbers:numbers.rows,occupied:occupied.rows,simulation:simulation.rows[0]?.scenario||null,categoryTotals:categoryTotals.rows});return;
+      respond(res,200,{member:{name:m.full_name,cpfLast4:m.cpf_last4,phone:m.phone,address:m.address},receipts:receipts.rows,ledger:ledger.rows,approvedCents:approved.rows[0].total,events:events.rows,numbers:numbers.rows,occupied:occupied.rows,simulation:simulation.rows[0]?.scenario||null,categoryTotals:categoryTotals.rows,finance});return;
     }
     if(p==='/api/2027/receipt/correct'&&req.method==='POST'){
       rate(req,'receipt-correct',10);
       const b=await bodyJson(req), id=String(b.receiptId||'');
       if(!ID_RE.test(id))throw fail('Comprovante inválido.');
       const r=parseReceipt(b,false);
-      const q=await database().query(
-        "UPDATE cx27.receipts SET paid_on=$3,amount_cents=$4,allocations=$5::jsonb,notes=$6,status='pending',review_notes=NULL,reviewed_by=NULL,reviewed_at=NULL WHERE id=$1 AND member_id=$2 AND status='rejected' RETURNING id",
-        [id,m.id,r.paidOn,r.cents,JSON.stringify(r.allocations),r.notes]);
-      if(!q.rowCount){respond(res,409,{error:'Somente comprovantes rejeitados podem ser corrigidos pelo titular.'});return;}
+      for(const line of r.allocations){if(fin.LOAN_CATEGORIES.includes(line.category)&&!line.loanId)throw fail('Selecione o empréstimo correspondente.');if(line.loanId){const q=await database().query('SELECT id FROM cx27.loans WHERE id=$1 AND member_id=$2',[line.loanId,m.id]);if(!q.rowCount)throw fail('Empréstimo inválido.');}}
+      await fin.transaction(database(),async db=>{
+        const before=(await db.query("SELECT id,paid_on,amount_cents,allocations,notes,review_notes,reviewed_by,reviewed_at FROM cx27.receipts WHERE id=$1 AND member_id=$2 AND status='rejected' FOR UPDATE",[id,m.id])).rows[0];
+        if(!before)throw fail('Somente comprovantes rejeitados podem ser corrigidos pelo titular.',409);
+        await db.query("UPDATE cx27.receipts SET paid_on=$3,amount_cents=$4,allocations=$5::jsonb,notes=$6,status='pending',review_notes=NULL,reviewed_by=NULL,reviewed_at=NULL WHERE id=$1 AND member_id=$2",[id,m.id,r.paidOn,r.cents,JSON.stringify(r.allocations),r.notes]);
+        await fin.audit(db,'receipt',id,'resubmit',m.id,{before,after:{paidOn:r.paidOn,amountCents:r.cents,allocations:r.allocations,notes:r.notes}});
+      });
       push.kick();respond(res,200,{success:true,status:'pending',message:'Correção recebida. O comprovante original foi mantido para nova conferência.'});return;
     }
     if(p==='/api/2027/receipt'&&req.method==='POST'){
       rate(req,'receipt',10);const r=parseReceipt(await bodyJson(req));
       const db=database();
+      for(const line of r.allocations){if(fin.LOAN_CATEGORIES.includes(line.category)&&!line.loanId)throw fail('Selecione o empréstimo correspondente.');if(line.loanId){const q=await db.query('SELECT id FROM cx27.loans WHERE id=$1 AND member_id=$2',[line.loanId,m.id]);if(!q.rowCount)throw fail('Empréstimo inválido.');}}
       const count=await db.query("SELECT count(*)::integer AS total FROM cx27.receipts WHERE member_id=$1 AND submitted_at>now()-interval '30 days'",[m.id]);
       if(Number(count.rows[0].total)>=40)throw fail('Limite de envios atingido neste mês. Contate os responsáveis.',429);
       const size=await db.query("SELECT pg_total_relation_size('cx27.receipts')::bigint AS bytes");

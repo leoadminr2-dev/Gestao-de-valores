@@ -1,0 +1,17 @@
+CREATE UNIQUE INDEX IF NOT EXISTS cx27_receipt_unique_file ON cx27.receipts(file_sha256);
+ALTER TABLE cx27.receipts ADD COLUMN IF NOT EXISTS bank_reference text;
+CREATE UNIQUE INDEX IF NOT EXISTS cx27_receipt_unique_bank_ref ON cx27.receipts(bank_reference) WHERE bank_reference IS NOT NULL AND status='approved';
+CREATE TABLE IF NOT EXISTS cx27.monthly_obligations(member_id uuid NOT NULL REFERENCES cx27.members(id), competence text NOT NULL CHECK(competence ~ '^2027-(0[1-9]|1[01])$'), category text NOT NULL CHECK(category IN ('Mensalidade','Juros de mensalidade')), amount_cents integer NOT NULL CHECK(amount_cents BETWEEN 0 AND 20000000), due_on date NOT NULL CHECK(due_on BETWEEN '2027-01-01' AND '2027-12-31'), updated_by text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(member_id,competence,category));
+CREATE TABLE IF NOT EXISTS cx27.loans(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),member_id uuid NOT NULL REFERENCES cx27.members(id),issued_on date NOT NULL CHECK(issued_on BETWEEN '2027-01-01' AND '2027-12-31'),principal_cents integer NOT NULL CHECK(principal_cents BETWEEN 1 AND 20000000),monthly_rate_bps integer NOT NULL CHECK(monthly_rate_bps BETWEEN 0 AND 10000),due_on date NOT NULL CHECK(due_on>=issued_on AND due_on<='2027-12-31'),bank_reference text NOT NULL UNIQUE,notes text NOT NULL,created_by text NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
+ALTER TABLE cx27.ledger ADD COLUMN IF NOT EXISTS loan_id uuid REFERENCES cx27.loans(id);
+CREATE INDEX IF NOT EXISTS cx27_ledger_loan_idx ON cx27.ledger(loan_id);
+CREATE TABLE IF NOT EXISTS cx27.audit_log(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,entity text NOT NULL,entity_id text NOT NULL,action text NOT NULL,actor text NOT NULL,details jsonb NOT NULL DEFAULT '{}',created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS cx27.password_resets(token_hash char(64) PRIMARY KEY,member_id uuid NOT NULL REFERENCES cx27.members(id),expires_at timestamptz NOT NULL,used_at timestamptz,created_by text NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
+REVOKE ALL ON cx27.monthly_obligations,cx27.loans,cx27.audit_log,cx27.password_resets FROM PUBLIC;
+GRANT SELECT,INSERT,UPDATE ON cx27.monthly_obligations,cx27.loans,cx27.password_resets TO caixinha27_api;
+GRANT SELECT,INSERT ON cx27.audit_log TO caixinha27_api;
+GRANT USAGE,SELECT ON SEQUENCE cx27.audit_log_id_seq TO caixinha27_api;
+CREATE TABLE IF NOT EXISTS cx27.loan_interest_due(loan_id uuid NOT NULL REFERENCES cx27.loans(id),competence text NOT NULL CHECK(competence ~ '^2027-(0[1-9]|1[0-2])$'),amount_cents integer NOT NULL CHECK(amount_cents BETWEEN 0 AND 20000000),updated_by text NOT NULL,updated_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(loan_id,competence));
+REVOKE ALL ON cx27.loan_interest_due FROM PUBLIC;
+GRANT SELECT,INSERT,UPDATE ON cx27.loan_interest_due TO caixinha27_api;
+ALTER TABLE cx27.monthly_obligations ADD COLUMN IF NOT EXISTS quota_count integer NOT NULL DEFAULT 1 CHECK(quota_count BETWEEN 1 AND 100);
