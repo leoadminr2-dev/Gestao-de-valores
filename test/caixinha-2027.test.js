@@ -115,3 +115,35 @@ test('portal expõe cinco categorias, seleção de pagamento e resumo único',()
  for(const title of ['Mensalidade','Juros da mensalidade','Rifas e eventos','Empréstimo / devolução','Juros do empréstimo'])assert.ok(js.includes(title),title);
  assert.ok(js.includes("data?.categoryTotals"));assert.ok(js.includes("A soma dos itens deve ser igual ao valor real do depósito."));
 });
+
+test('web push restrito a provedores públicos com chaves válidas',()=>{
+ const {validatedSubscription,vapid}=require('../caixinha-2027/push');
+ const {createECDH}=require('node:crypto');
+ const key=createECDH('prime256v1');key.generateKeys();
+ const keys={p256dh:key.getPublicKey().toString('base64url'),auth:Buffer.alloc(16,1).toString('base64url')};
+ const valid={endpoint:'https://fcm.googleapis.com/fcm/send/test',keys};
+ assert.deepEqual(validatedSubscription(valid),valid);
+ for(const endpoint of ['http://fcm.googleapis.com/fcm/send/x','https://127.0.0.1/x','https://fcm.googleapis.com.evil.test/x','https://fcm.googleapis.com:444/x','https://user@fcm.googleapis.com/x'])assert.throws(()=>validatedSubscription({...valid,endpoint}));
+ assert.throws(()=>validatedSubscription({...valid,keys:{...keys,auth:'invalid'}}));
+ const old=process.env.ASSOCIATE27_PEPPER;
+ try{process.env.ASSOCIATE27_PEPPER='synthetic-test-secret-'.repeat(3);const v=vapid();assert.equal(Buffer.from(v.publicKey,'base64url').length,65);assert.equal(Buffer.from(v.privateKey,'base64url').length,32);assert.equal(v.publicKey,vapid().publicKey);}
+ finally{if(old===undefined)delete process.env.ASSOCIATE27_PEPPER;else process.env.ASSOCIATE27_PEPPER=old;}
+});
+test('new and resubmitted receipts queue alerts to both registered devices in a rollback-only transaction',{skip:!process.env.CAIXINHA27_DATABASE_URL},async()=>{
+ const {Pool}=require('pg');const {randomBytes}=require('node:crypto');
+ const pool=new Pool({connectionString:process.env.CAIXINHA27_DATABASE_URL,connectionTimeoutMillis:15000});
+ let db;
+ try{
+  db=await pool.connect();await db.query('BEGIN');const h=()=>randomBytes(32).toString('hex');
+  const devices=[];
+  for(let i=0;i<2;i++){const d=await db.query("INSERT INTO cx27.admin_push_devices(admin_email,endpoint,subscription) VALUES($1,$2,'{}') RETURNING id",['test-'+h()+'@example.invalid','https://fcm.googleapis.com/fcm/send/'+h()]);devices.push(d.rows[0].id);}
+  const m=await db.query("INSERT INTO cx27.members(full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash) VALUES('TESTE ALERTAS',$1,'0000','00000000000','ENDERECO SINTETICO',$2,$3) RETURNING id",[h(),h().slice(0,32),h()+h()]);
+  const r=await db.query("INSERT INTO cx27.receipts(member_id,paid_on,amount_cents,allocations,mime,filename,file_bytes,file_sha256) VALUES($1,'2027-02-01',100,'[]','application/pdf','test.pdf',$2,$3) RETURNING id,status",[m.rows[0].id,Buffer.from('%PDF-TESTE'),h()]);
+  const id=r.rows[0].id;
+  const count=async()=>Number((await db.query('SELECT count(*) AS n FROM cx27.admin_push_queue WHERE receipt_id=$1 AND device_id=ANY($2::uuid[])',[id,devices])).rows[0].n);
+  assert.equal(r.rows[0].status,'pending');assert.equal(await count(),2);
+  await db.query("UPDATE cx27.receipts SET status='approved' WHERE id=$1",[id]);assert.equal(await count(),2);
+  await db.query("UPDATE cx27.receipts SET status='rejected' WHERE id=$1",[id]);
+  await db.query("UPDATE cx27.receipts SET status='pending' WHERE id=$1",[id]);assert.equal(await count(),4);
+ }finally{if(db){try{await db.query('ROLLBACK');}finally{db.release();}}await pool.end();}
+});

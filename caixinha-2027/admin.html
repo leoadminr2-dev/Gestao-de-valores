@@ -1,5 +1,5 @@
 <!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Administração | Caixinha 2027</title><style>
+<title>Administração | Caixinha 2027</title><link rel="manifest" href="/manifest.webmanifest"><style>
 *{box-sizing:border-box}body{margin:0;background:#f4f7fb;color:#112c43;font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
 header{background:#0e3149;color:white;padding:28px max(20px,calc((100vw - 1100px)/2))}
 header strong{font-size:16px;letter-spacing:2px;color:#a2efce}h1{font-size:30px;margin:4px 0}h2{margin-top:0}
@@ -17,10 +17,10 @@ textarea{min-height:75px}table{width:100%;border-collapse:collapse;min-width:700
 <main><div id="message" class="note" role="status">Validando acesso dos responsáveis...</div>
 <div class="card flex"><p><strong>Área reservada aos administradores.</strong> O acesso utiliza a conta de responsável já autorizada na Gestão de Valores. Comprovantes só viram lançamentos após conferência.</p>
 <div class="actions"><a href="/" class="link">Abrir Gestão de Valores</a><button id="refresh" class="secondary">Atualizar registros</button></div></div>
-<div id="content" hidden>
+<div id="content" hidden><div class="card"><h2>Notificações no celular</h2><p>Ative em cada celular dos responsáveis para receber alertas de novos comprovantes, mesmo com a página fechada, quando o navegador permitir.</p><p id="pushStatus" class="muted" role="status">Verificando disponibilidade...</p><div class="actions"><button id="enablePush" type="button">Ativar neste celular</button><button id="testPush" type="button" class="secondary" disabled>Enviar teste</button><button id="disablePush" type="button" class="secondary" disabled>Desativar neste celular</button></div><p class="muted">No iPhone, adicione o site à Tela de Início e abra pelo ícone antes de ativar. A notificação não aprova pagamentos.</p></div>
 <div class="card"><h2>Cadastros dos associados</h2><p class="muted">Compare CPF, telefone e endereço com os dados conhecidos antes de autorizar. CPF exibido apenas parcialmente.</p>
 <div class="scroller"><table><thead><tr><th>Nome / CPF</th><th>Telefone / endereço</th><th>Cadastro</th><th>Ação</th></tr></thead><tbody id="members"></tbody></table></div></div>
-<div class="card"><h2>Comprovantes para conferência</h2><p class="muted">Confirme o crédito no extrato bancário antes de aprovar. A aprovação cria lançamentos únicos nas finalidades informadas.</p>
+<div class="card" id="conferencia"><h2>Comprovantes para conferência <span id="pendingBadge" class="status">0</span></h2><p class="muted">Confirme o crédito no extrato bancário antes de aprovar. A aprovação cria lançamentos únicos nas finalidades informadas.</p>
 <div class="scroller"><table><thead><tr><th>Associado</th><th>Depósito</th><th>Finalidades</th><th>Comprovante</th><th>Decisão</th></tr></thead><tbody id="receipts"></tbody></table></div></div>
 <div class="card"><h2>Eventos de 2027</h2><form id="eventForm">
 <div class="grid"><div><label for="eventTitle">Título do evento</label><input id="eventTitle" required minlength="5" maxlength="120" placeholder="Ex.: Encontro de Final de Ano 2027"></div>

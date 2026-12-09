@@ -2,6 +2,7 @@
 // Central do Associado 2027: isolada do aplicativo e dos registros de 2026.
 const { Pool } = require('pg');
 const { randomBytes, createHash, createHmac, scryptSync, timingSafeEqual } = require('node:crypto');
+const {vapid,validatedSubscription,send,createPush}=require('./push');
 const MAX_BYTES = 1024 * 1024;
 const CATEGORIES = new Set(['Mensalidade','Juros de mensalidade','Rifa','Evento','Pagamento de empréstimo','Juros de empréstimo','Outros']);
 const ID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -96,6 +97,8 @@ async function member(req,res,respond) {
   return q.rows[0];
 }
 function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
+  const push=createPush(database);
+  if(process.env.NODE_ENV!=='test'&&process.env.CAIXINHA27_DATABASE_URL)push.kick(2000);
   async function admin(req,res) {
     const a=await getAccess(req);
     if(a.status!==200){respond(res,a.status,{error:'Apenas os responsáveis autenticados podem acessar a administração.'});return null;}
@@ -164,14 +167,41 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
     if(p.startsWith('/api/2027/admin/')){
       rate(req,'admin',80);
       const a=await admin(req,res);if(!a)return;
+      const email=String(a.email||'').trim().toLowerCase();
+      if(p==='/api/2027/admin/push'&&req.method==='GET'){
+        const admins=String(process.env.ALLOWED_EMAILS||'').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
+        const q=await database().query('SELECT count(*) FILTER(WHERE admin_email=$1)::int AS devices,count(DISTINCT admin_email)::int AS covered FROM cx27.admin_push_devices WHERE admin_email=ANY($2::text[])',[email,admins]);
+        respond(res,200,{publicKey:vapid().publicKey,devices:q.rows[0].devices,covered:q.rows[0].covered,required:admins.length});return;
+      }
+      if(p==='/api/2027/admin/push/subscribe'&&req.method==='POST'){
+        const b=await bodyJson(req),s=validatedSubscription(b.subscription),db=database();
+        const q=await db.query("INSERT INTO cx27.admin_push_devices(admin_email,endpoint,subscription) SELECT $1,$2,$3::jsonb WHERE (SELECT count(*) FROM cx27.admin_push_devices WHERE admin_email=$1)<8 OR EXISTS(SELECT 1 FROM cx27.admin_push_devices WHERE endpoint=$2 AND admin_email=$1) ON CONFLICT(endpoint) DO UPDATE SET subscription=EXCLUDED.subscription,updated_at=now() WHERE cx27.admin_push_devices.admin_email=EXCLUDED.admin_email RETURNING id",[email,s.endpoint,JSON.stringify(s)]);
+        if(!q.rowCount)throw fail('Limite de aparelhos ou inscrição vinculada ao outro responsável. Desative a inscrição anterior.',409);
+        respond(res,200,{success:true});return;
+      }
+      if(p==='/api/2027/admin/push/test'&&req.method==='POST'){
+        const b=await bodyJson(req),s=validatedSubscription(b.subscription);
+        const q=await database().query('SELECT subscription FROM cx27.admin_push_devices WHERE admin_email=$1 AND endpoint=$2',[email,s.endpoint]);
+        if(!q.rowCount)throw fail('Ative as notificações deste aparelho primeiro.',409);
+        try{await send(q.rows[0].subscription,'test','cx27-test');}
+        catch(e){if([404,410].includes(e.statusCode))await database().query('DELETE FROM cx27.admin_push_devices WHERE admin_email=$1 AND endpoint=$2',[email,s.endpoint]);throw fail('O provedor não aceitou o teste. Reative as notificações e tente novamente.',503);}
+        respond(res,200,{success:true});return;
+      }
+      if(p==='/api/2027/admin/push/unsubscribe'&&req.method==='POST'){
+        const b=await bodyJson(req),s=validatedSubscription(b.subscription);
+        await database().query('DELETE FROM cx27.admin_push_devices WHERE admin_email=$1 AND endpoint=$2',[email,s.endpoint]);
+        respond(res,200,{success:true});return;
+      }
       if(p==='/api/2027/admin/dashboard'&&req.method==='GET'){
-        const db=database(),[members,receipts,events,numbers]=await Promise.all([
+        push.kick();
+        const db=database(),[members,receipts,events,numbers,pending]=await Promise.all([
           db.query('SELECT id,full_name,cpf_last4,phone,address,status,created_at,approved_at FROM cx27.members ORDER BY created_at DESC LIMIT 500'),
-          db.query('SELECT r.id,r.member_id,m.full_name,r.paid_on,r.amount_cents,r.allocations,r.status,r.notes,r.review_notes,r.submitted_at,r.reviewed_by FROM cx27.receipts r JOIN cx27.members m ON m.id=r.member_id ORDER BY r.submitted_at DESC LIMIT 600'),
+          db.query('SELECT r.id,r.member_id,m.full_name,r.paid_on,r.amount_cents,r.allocations,r.status,r.notes,r.review_notes,r.submitted_at,r.reviewed_by FROM cx27.receipts r JOIN cx27.members m ON m.id=r.member_id ORDER BY (r.status=\'pending\') DESC,r.submitted_at DESC LIMIT 600'),
           db.query('SELECT * FROM cx27.events ORDER BY created_at DESC LIMIT 80'),
-          db.query('SELECT n.event_id,n.number,n.member_id,m.full_name FROM cx27.event_numbers n JOIN cx27.members m ON m.id=n.member_id ORDER BY n.event_id,n.number LIMIT 10000')
+          db.query('SELECT n.event_id,n.number,n.member_id,m.full_name FROM cx27.event_numbers n JOIN cx27.members m ON m.id=n.member_id ORDER BY n.event_id,n.number LIMIT 10000'),
+          db.query("SELECT count(*)::int AS total FROM cx27.receipts WHERE status='pending'")
         ]);
-        respond(res,200,{members:members.rows,receipts:receipts.rows,events:events.rows,numbers:numbers.rows});return;
+        respond(res,200,{members:members.rows,receipts:receipts.rows,events:events.rows,numbers:numbers.rows,pendingCount:pending.rows[0].total});return;
       }
       if(p==='/api/2027/admin/member'&&req.method==='POST'){
         const b=await bodyJson(req);
@@ -247,7 +277,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
         "UPDATE cx27.receipts SET paid_on=$3,amount_cents=$4,allocations=$5::jsonb,notes=$6,status='pending',review_notes=NULL,reviewed_by=NULL,reviewed_at=NULL WHERE id=$1 AND member_id=$2 AND status='rejected' RETURNING id",
         [id,m.id,r.paidOn,r.cents,JSON.stringify(r.allocations),r.notes]);
       if(!q.rowCount){respond(res,409,{error:'Somente comprovantes rejeitados podem ser corrigidos pelo titular.'});return;}
-      respond(res,200,{success:true,status:'pending',message:'Correção recebida. O comprovante original foi mantido para nova conferência.'});return;
+      push.kick();respond(res,200,{success:true,status:'pending',message:'Correção recebida. O comprovante original foi mantido para nova conferência.'});return;
     }
     if(p==='/api/2027/receipt'&&req.method==='POST'){
       rate(req,'receipt',10);const r=parseReceipt(await bodyJson(req));
@@ -258,7 +288,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       if(Number(size.rows[0].bytes)>180*1024*1024)throw fail('Limite seguro de armazenamento atingido.',507);
       const q=await db.query('INSERT INTO cx27.receipts (member_id,paid_on,amount_cents,allocations,notes,mime,filename,file_bytes,file_sha256) VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9) RETURNING id,status',
         [m.id,r.paidOn,r.cents,JSON.stringify(r.allocations),r.notes,r.mime,r.fileName,r.bytes,r.fileHash]);
-      respond(res,201,{success:true,id:q.rows[0].id,status:'pending',message:'Comprovante recebido para conferência. O saldo oficial ainda não mudou.'});return;
+      push.kick();respond(res,201,{success:true,id:q.rows[0].id,status:'pending',message:'Comprovante recebido para conferência. O saldo oficial ainda não mudou.'});return;
     }
     if(p==='/api/2027/numbers'&&req.method==='POST'){
       rate(req,'numbers',12);const b=await bodyJson(req);

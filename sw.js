@@ -1,3 +1,19 @@
 /* Gestão de Valores: trabalhador de instalação sem cache de informações financeiras. */
 self.addEventListener('install', function (event) { event.waitUntil(self.skipWaiting()); });
 self.addEventListener('activate', function (event) { event.waitUntil(self.clients.claim()); });
+
+/* Generic alert, never include associated member or financial details on lock screen. */
+self.addEventListener('push',event=>{
+ let data={};try{data=event.data?.json()||{};}catch{}
+ const test=data.tag==='cx27-test';
+ const tag=typeof data.tag==='string'&&/^cx27-(?:test|review-[a-f0-9-]{36}|review)$/.test(data.tag)?data.tag:'cx27-review';
+ event.waitUntil(self.registration.showNotification('Caixinha 2027',{body:test?'Notificações ativadas neste celular.':'Há comprovantes aguardando conferência. Toque para abrir a administração.',icon:'/icon.svg',tag,data:{url:'/caixinha-2027/admin#conferencia'}}));
+});
+self.addEventListener('notificationclick',event=>{
+ event.notification.close();
+ const target=new URL('/caixinha-2027/admin#conferencia',self.location.origin).href;
+ event.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(async windows=>{
+  for(const win of windows){if(new URL(win.url).pathname==='/caixinha-2027/admin'){await win.focus();return win.navigate(target);}}
+  return self.clients.openWindow(target);
+ }));
+});
