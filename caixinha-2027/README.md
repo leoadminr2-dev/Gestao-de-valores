@@ -24,7 +24,7 @@ Nova área do associado **isolada do exercício de 2026**. Não altera a base, o
 
 1. Executar \`caixinha-2027/schema.sql\` em **banco privado autorizado**, após backup e revisão. O arquivo só cria tabelas do esquema privado \`cx27\` e não migra registros antigos. Ideal: ambiente Neon isolado/homologação.
 2. Configurar no servidor **sem commitar segredos**:
-   - \`PORTAL_DATABASE_URL\`: URL segura do Postgres (existente ou banco 2027 isolado).
+   - \`CAIXINHA27_DATABASE_URL\`: URL segura do Postgres para o banco exclusivo `caixinha_2027`, papel `caixinha27_api`. Não substituir `PORTAL_DATABASE_URL` do portal anterior.
    - \`ASSOCIATE27_PEPPER\`: segredo aleatório exclusivo com **pelo menos 32 caracteres**, armazenado em variável protegida. Não trocar sem plano de rotação: usado para identificação por CPF e derivação de senhas.
    - Continuar com \`NEON_AUTH_URL\`, \`NEON_DATA_API_URL\` e \`ALLOWED_EMAILS\` do painel privado para autenticar os responsáveis. Nunca copiar segredos ao repositório.
 3. Executar \`npm test\` e \`npm run build\` no ramo de desenvolvimento.
