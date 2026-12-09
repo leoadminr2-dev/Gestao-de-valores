@@ -26,13 +26,15 @@ async function send(subscription,kind='receipt',tag='cx27-review'){
 }
 function createPush(db){
  let running=false,timer=null,rerun=false;
- function kick(delay=0){if(running&&delay===0){rerun=true;return;}if(timer)clearTimeout(timer);timer=setTimeout(()=>{timer=null;drain().catch(e=>console.error('CX27 push worker:',e.code||e.name));},delay);timer.unref?.();}
+ function kick(delay=0){if(running&&delay===0){rerun=true;return;}if(timer)clearTimeout(timer);timer=setTimeout(()=>{timer=null;drain().catch(e=>{console.error('CX27 push worker:',e.code||e.name);kick(60000);});},delay);timer.unref?.();}
  async function drain(){
   if(running)return;running=true;
   try{
    const pool=db();
    // No personal or financial data in the push; cancel obsolete notifications.
    await pool.query("UPDATE cx27.admin_push_queue q SET state='cancelled' FROM cx27.receipts r WHERE q.receipt_id=r.id AND q.state='pending' AND (r.status<>'pending' OR q.created_at<now()-interval '24 hours')");
+   // A new device receives outstanding receipts and pending reviews are reminded daily while the server runs.
+   await pool.query("INSERT INTO cx27.admin_push_queue(receipt_id,device_id) SELECT r.id,d.id FROM cx27.receipts r CROSS JOIN cx27.admin_push_devices d WHERE r.status='pending' AND NOT EXISTS(SELECT 1 FROM cx27.admin_push_queue q WHERE q.receipt_id=r.id AND q.device_id=d.id AND (q.state='pending' OR q.created_at>now()-interval '24 hours')) LIMIT 100");
    const jobs=await pool.query("WITH claim AS (SELECT id FROM cx27.admin_push_queue WHERE state='pending' AND next_attempt<=now() ORDER BY created_at LIMIT 20 FOR UPDATE SKIP LOCKED), leased AS (UPDATE cx27.admin_push_queue q SET next_attempt=now()+interval '2 minutes',attempts=attempts+1 FROM claim WHERE q.id=claim.id RETURNING q.*) SELECT l.*,d.subscription,d.admin_email FROM leased l JOIN cx27.admin_push_devices d ON d.id=l.device_id");
    await Promise.all(jobs.rows.map(async j=>{
     if(!allowedAdmins().includes(j.admin_email)){await pool.query("UPDATE cx27.admin_push_queue SET state='cancelled' WHERE id=$1",[j.id]);return;}
@@ -45,7 +47,7 @@ function createPush(db){
     }
    }));
    const next=await pool.query("SELECT extract(epoch FROM (min(next_attempt)-now()))::float8 AS seconds FROM cx27.admin_push_queue WHERE state='pending'");
-   const seconds=next.rows[0]?.seconds;if(seconds!==null&&seconds!==undefined)kick(Math.max(1000,Math.min(900000,seconds*1000)));
+   const seconds=next.rows[0]?.seconds;if(seconds!==null&&seconds!==undefined)kick(Math.max(1000,Math.min(900000,seconds*1000)));else kick(3600000);
   }finally{running=false;if(rerun){rerun=false;kick();}}
  }
  return {kick};
