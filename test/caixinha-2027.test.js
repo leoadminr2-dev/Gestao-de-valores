@@ -211,3 +211,17 @@ test('resumo administrativo de 2027 recusa visitante não autenticado',async()=>
  await api.handle({method:'GET',headers:{},socket:{remoteAddress:'127.0.0.91'}},{},new URL('https://example.invalid/api/2027/admin/summary'));
  assert.equal(result.status,401);assert.ok(!('receivedCents' in result.data));
 });
+
+test('lista importada preserva nomes e cotas sem criar contas ou cobranças',()=>{
+ const fs=require('node:fs'),path=require('node:path'),read=p=>fs.readFileSync(path.join(__dirname,'..',p),'utf8');
+ const sql=read('caixinha-2027/roster-schema.sql'),api=read('caixinha-2027/api.js'),html=read('caixinha-2027/admin.html');
+ assert.ok(sql.includes('quota_count'));assert.ok(sql.includes('member_id uuid UNIQUE'));assert.ok(!sql.includes('cpf_hmac'));assert.ok(!sql.includes('password_hash'));
+ assert.ok(api.includes("'/api/2027/admin/roster/link'"));assert.ok(api.includes('b.identityConfirmed!==true'));
+ assert.ok(html.includes('id="rosterRows"'));assert.ok(html.includes('id="rosterSearch"'));
+});
+test('lista importada não é acessível sem autenticação administrativa',async()=>{
+ const {createCaixinha27Api}=require('../caixinha-2027/api');let result;
+ const api=createCaixinha27Api({getAccess:async()=>({status:401}),bodyJson:async()=>({}),respond:(_res,status,data)=>{result={status,data};},headers:()=>{}});
+ await api.handle({method:'GET',headers:{},socket:{remoteAddress:'127.0.0.93'}},{},new URL('https://example.invalid/api/2027/admin/roster'));
+ assert.equal(result.status,401);assert.ok(!('entries' in result.data));
+});
