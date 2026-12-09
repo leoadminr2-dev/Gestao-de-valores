@@ -5,6 +5,9 @@
  const brl=c=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(Number(c||0)/100);
  const cats=['Mensalidade','Juros de mensalidade','Rifa','Evento','Pagamento de empréstimo','Juros de empréstimo','Outros'];
  let data=null, selected=new Map(), correctingId='';
+ let invite=new URLSearchParams(location.hash.slice(1)).get('convite')||'';
+ if(!/^[a-f0-9]{64}$/.test(invite))invite='';
+ if(invite)history.replaceState(null,'',location.pathname+location.search);
  const tell=(s,bad=false)=>{const el=$('alert');el.hidden=false;el.textContent=s;el.className='notice'+(bad?' bad':'');window.scrollTo({top:0,behavior:'smooth'});};
  async function api(path,method='GET',body){
   const r=await fetch('/api/2027/'+path,{method,headers:body?{'Content-Type':'application/json'}:{},credentials:'same-origin',cache:'no-store',...(body?{body:JSON.stringify(body)}:{})});
@@ -13,10 +16,10 @@
  function authMode(mode){$('loginForm').hidden=mode!=='login';$('registerForm').hidden=mode!=='register';$('showLogin').classList.toggle('selected',mode==='login');$('showRegister').classList.toggle('selected',mode==='register');}
  $('showLogin').onclick=()=>authMode('login');$('showRegister').disabled=true;
  $('showRegister').onclick=()=>authMode('register');
- api('ready').then(r=>{if(r.ready&&r.registrationOpen){$('showRegister').disabled=false;}else{$('showRegister').textContent='Cadastros em breve';}}).catch(()=>{$('showRegister').textContent='Cadastros em breve';});
+ api('ready').then(r=>{if(r.ready&&(r.registrationOpen||invite)){$('showRegister').disabled=false;if(invite){authMode('register');tell('Convite individual: preencha seus dados e crie sua senha para ativar o acesso.');}}else{$('showRegister').textContent='Cadastros em breve';}}).catch(()=>{$('showRegister').textContent='Cadastros em breve';});
  $('registerForm').onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;try{
-  await api('register','POST',{fullName:$('fullName').value,cpf:$('cpf').value,phone:$('phone').value,address:$('address').value,password:$('password').value});
-  $('registerForm').reset();authMode('login');tell('Cadastro recebido! Aguarde a aprovação dos responsáveis antes de entrar.');
+  const result=await api('register','POST',{invite,fullName:$('fullName').value,cpf:$('cpf').value,phone:$('phone').value,address:$('address').value,password:$('password').value});
+  $('registerForm').reset();authMode('login');invite='';tell(result.active?'Acesso ativado! Entre com seu CPF e a senha que acabou de criar.':'Cadastro recebido! Aguarde a aprovação dos responsáveis antes de entrar.');
  }catch(err){tell(err.message,true);}finally{btn.disabled=false;}};
  $('loginForm').onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;try{
   await api('login','POST',{cpf:$('loginCpf').value,password:$('loginPassword').value});$('loginPassword').value='';await load();
