@@ -50,3 +50,33 @@ test('a correção recusa soma divergente, mês inválido e depósito futuro',()
  assert.throws(()=>parseReceipt({...base,allocations:[{category:'Mensalidade',amountCents:5000,competence:'2026-12'}]},false,'2027-02-06'),/competência/);
  assert.throws(()=>parseReceipt(base,false,'2027-02-04'),/data válida/);
 });
+
+test('banco 2027 exclusivo: cadastro, sessão, comprovante, lançamento e números em transação revertida', {skip:!process.env.CAIXINHA27_DATABASE_URL}, async()=>{
+ const {Pool}=require('pg');
+ const {randomBytes}=require('node:crypto');
+ const pool=new Pool({connectionString:process.env.CAIXINHA27_DATABASE_URL,connectionTimeoutMillis:15000});
+ let db;
+ try {
+  db=await pool.connect();
+  assert.equal((await db.query('SELECT current_database() AS db')).rows[0].db,'caixinha_2027');
+  await db.query('BEGIN');
+  const h=()=>randomBytes(32).toString('hex');
+  const member=(await db.query("INSERT INTO cx27.members(full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash) VALUES('TESTE AUTOMATIZADO', $1,'0000','00000000000','ENDERECO SINTETICO', $2,$3) RETURNING id,status",[h(),h().slice(0,32),h()+h()])).rows[0];
+  assert.equal(member.status,'pending');
+  await db.query("UPDATE cx27.members SET status='active' WHERE id=$1",[member.id]);
+  await db.query("INSERT INTO cx27.sessions(token_hash,member_id,expires_at) VALUES($1,$2,now()+interval '1 day')",[h(),member.id]);
+  const receipt=(await db.query("INSERT INTO cx27.receipts(member_id,paid_on,amount_cents,allocations,mime,filename,file_bytes,file_sha256) VALUES($1,'2027-01-01',100,'[]','application/pdf','test.pdf',$2,$3) RETURNING id,status",[member.id,Buffer.from('%PDF-TESTE'),h()])).rows[0];
+  assert.equal(receipt.status,'pending');
+  await db.query("INSERT INTO cx27.ledger(member_id,receipt_id,line_index,category,amount_cents,approved_by) VALUES($1,$2,0,'Mensalidade',100,'teste')",[member.id,receipt.id]);
+  await db.query("UPDATE cx27.receipts SET status='approved' WHERE id=$1",[receipt.id]);
+  assert.equal(Number((await db.query('SELECT sum(amount_cents) AS total FROM cx27.ledger WHERE member_id=$1',[member.id])).rows[0].total),100);
+  const event=(await db.query("INSERT INTO cx27.events(title,total_numbers) VALUES('TESTE AUTOMATIZADO',5) RETURNING id")).rows[0];
+  await db.query("INSERT INTO cx27.event_numbers(event_id,number,member_id) VALUES($1,1,$2)",[event.id,member.id]);
+  await db.query('SAVEPOINT duplicate_number');
+  await assert.rejects(db.query("INSERT INTO cx27.event_numbers(event_id,number,member_id) VALUES($1,1,$2)",[event.id,member.id]),{code:'23505'});
+  await db.query('ROLLBACK TO SAVEPOINT duplicate_number');
+ } finally {
+  if(db){try{await db.query('ROLLBACK');}finally{db.release();}}
+  await pool.end();
+ }
+});
