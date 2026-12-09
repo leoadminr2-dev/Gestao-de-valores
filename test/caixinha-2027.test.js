@@ -190,3 +190,24 @@ test('financeiro real limita pagamentos e empréstimos por associado, com revers
  const state=await fin.getFinance(db,m);assert.equal(Number(state.obligations[0].paid_cents),5000);assert.equal(Number(state.loans[0].principal_cents),100000);
  }finally{if(db){try{await db.query('ROLLBACK');}finally{db.release();}}await pool.end();}
 });
+
+test('administração unificada mantém endereço do associado e redireciona legado sem misturar exercícios',()=>{
+ const fs=require('node:fs'),path=require('node:path'),read=p=>fs.readFileSync(path.join(__dirname,'..',p),'utf8');
+ const server=read('server.js'),root=read('index.html'),admin=read('caixinha-2027/admin.html'),ui=read('app-ui.js'),secure=read('secure-client.js'),sw=read('sw.js');
+ assert.ok(server.includes("'/gestao/2027':'caixinha-2027/admin.html'"));
+ assert.ok(server.includes("'/caixinha-2027':'caixinha-2027/associado.html'"));
+ assert.ok(server.includes("Location:'/gestao/2027'"));assert.ok(server.includes('Registros de 2027 devem ser geridos no exercício 2027.'));
+ assert.ok(root.includes('href="/gestao/2027"'));assert.ok(ui.includes('Conferir 2027'));assert.ok(!ui.includes('<option value="2027"'));
+ assert.ok(secure.includes("request('/api/2027/admin/summary')"));assert.ok(secure.includes("location.replace(target)"));assert.ok(secure.includes('Conclua a sincronização'));
+ assert.ok(sw.includes('/gestao/2027#conferencia'));
+ const sections=['financeiro','associados','conferencia','mensalidades','emprestimos','eventos','auditoria','notificacoes'];
+ for(const s of sections){assert.ok(admin.includes('data-section="'+s+'"'),s);assert.ok(admin.includes('data-admin-panel="'+s+'"'),s);}
+ for(const id of ['receipt','members','obligationForm','loanForm','interestForm','eventForm','enablePush','auditRefresh','financePrint'])assert.ok(admin.includes(id),id);
+});
+test('resumo administrativo de 2027 recusa visitante não autenticado',async()=>{
+ const {createCaixinha27Api}=require('../caixinha-2027/api');
+ let result;
+ const api=createCaixinha27Api({getAccess:async()=>({status:401}),bodyJson:async()=>({}),respond:(_res,status,data)=>{result={status,data};},headers:()=>{}});
+ await api.handle({method:'GET',headers:{},socket:{remoteAddress:'127.0.0.91'}},{},new URL('https://example.invalid/api/2027/admin/summary'));
+ assert.equal(result.status,401);assert.ok(!('receivedCents' in result.data));
+});
