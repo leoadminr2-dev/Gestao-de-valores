@@ -22,7 +22,7 @@ function validatedSubscription(s){
 }
 async function send(subscription,kind='receipt',tag='cx27-review'){
  const s=validatedSubscription(subscription);
- await webpush.sendNotification(s,JSON.stringify({title:TITLE,body:kind==='test'?'Notificações ativadas neste celular.':BODY,tag,url:'/caixinha-2027/admin#conferencia'}),{vapidDetails:vapid(),TTL:86400,urgency:'high',timeout:8000});
+ await webpush.sendNotification(s,JSON.stringify({title:TITLE,body:kind==='test'?'Notificações ativadas neste celular.':BODY,tag,url:'/gestao/2027#conferencia'}),{vapidDetails:vapid(),TTL:86400,urgency:'high',timeout:8000});
 }
 function createPush(db){
  let running=false,timer=null,rerun=false;

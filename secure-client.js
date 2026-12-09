@@ -23,14 +23,20 @@
     if(!r.ok){const err=new Error(d.error||'Não foi possível completar a operação.');err.status=r.status;err.needsVerification=d.needsVerification;throw err;}
     return d;
   };
+  const entry=new URLSearchParams(location.search);
+  const allowedSections=new Set(['financeiro','associados','mensalidades','emprestimos','conferencia','eventos','auditoria','notificacoes']);
+  function return2027(){const area=entry.get('area'),section=entry.get('secao');return area==='2027'?'/gestao/2027'+(allowedSections.has(section)?'#'+section:''):null;}
   async function openPrivate(){
+    const session=await request('/api/session');currentEmail=session.email;
+    const target=return2027();if(target){location.replace(target);return;}
     const data=await request('/api/state');version=data.version;
     window.gestaoBridge.load(data.data);
-    currentEmail=(await request('/api/session')).email;
+    currentEmail=session.email;
     verificationVisible(false);gate.hidden=true;app.hidden=false;authenticated=true;clearError();setStatus('● Sincronizado');
     if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
+    void load2027Summary();
   }
-  function returnToLogin(message){authenticated=false;gate.hidden=false;app.hidden=true;pending=null;version=null;verificationVisible(false);if(message)showError(message);}
+  function returnToLogin(message){authenticated=false;summary27=null;show2027Summary();gate.hidden=false;app.hidden=true;pending=null;version=null;verificationVisible(false);if(message)showError(message);}
   async function sessionStart(){
     try{await openPrivate();}catch(e){returnToLogin(e.status===401?'Faça login para acessar o Gestão de Valores.':e.message);
       if(e.needsVerification){verificationVisible(true);}
@@ -62,7 +68,18 @@
       }
     }
   }
-  window.secureSync={queueSave};
+  let summary27=null;
+  function show2027Summary(){
+    const el=$('summary27'),badge=$('pending27Nav');if(!authenticated||!summary27){if(el)el.textContent='';if(badge)badge.hidden=true;return;}
+    const money=new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(Number(summary27.receivedCents||0)/100);
+    if(el)el.textContent='2027: '+summary27.activeMembers+' associado(s) ativo(s) • '+summary27.pendingCount+' comprovante(s) pendente(s) • '+money+' conferidos';
+    if(badge){badge.textContent=summary27.pendingCount;badge.hidden=!summary27.pendingCount;}
+  }
+  async function load2027Summary(){if(!authenticated||document.hidden)return;try{summary27=await request('/api/2027/admin/summary');}catch{summary27=null;}show2027Summary();}
+  async function navigate2027(url){if(pending&&!committing)await flush();if(pending||committing||conflict){window.gestaoBridge.notify('Conclua a sincronização dos dados de 2026 antes de trocar de exercício.','error');return;}location.assign(url);}
+  document.addEventListener('click',e=>{const link=e.target.closest('a[data-gestao-link]');if(!link||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||e.button!==0)return;e.preventDefault();void navigate2027(link.getAttribute('href'));});
+  window.addEventListener('beforeunload',e=>{if(pending||committing){e.preventDefault();e.returnValue='';}});
+  window.secureSync={queueSave,show2027Summary};
   $('loginForm').addEventListener('submit',async e=>{
     e.preventDefault();clearError();const email=$('loginEmail').value.trim();const password=$('loginPassword').value;
     const button=$('loginButton');button.disabled=true;button.textContent=registering?'Criando acesso…':'Entrando…';
@@ -122,11 +139,13 @@
   window.addEventListener('online',()=>{if(pending)void flush();});
   document.addEventListener('visibilitychange',async()=>{
     if(!authenticated || document.hidden||committing||pending||conflict)return;
+    void load2027Summary();
     try{const check=await request('/api/version');if(version!==check.version){const fresh=await request('/api/state');version=fresh.version;window.gestaoBridge.load(fresh.data);setStatus('● Atualizado por outro responsável');}}
     catch{setStatus('● Sem conexão',true);}
   });
   setInterval(async()=>{
     if(!authenticated||document.hidden||pending||committing||conflict)return;
+    void load2027Summary();
     try{const check=await request('/api/version');if(check.version!==version){const fresh=await request('/api/state');version=fresh.version;window.gestaoBridge.load(fresh.data);setStatus('● Sincronizado');}}
     catch{setStatus('● Conexão instável',true);}
   },60000);

@@ -7,13 +7,13 @@ self.addEventListener('push',event=>{
  let data={};try{data=event.data?.json()||{};}catch{}
  const test=data.tag==='cx27-test';
  const tag=typeof data.tag==='string'&&/^cx27-(?:test|review-[a-f0-9-]{36}|review)$/.test(data.tag)?data.tag:'cx27-review';
- event.waitUntil(self.registration.showNotification('Caixinha 2027',{body:test?'Notificações ativadas neste celular.':'Há comprovantes aguardando conferência. Toque para abrir a administração.',icon:'/icon.svg',tag,data:{url:'/caixinha-2027/admin#conferencia'}}));
+ event.waitUntil(self.registration.showNotification('Caixinha 2027',{body:test?'Notificações ativadas neste celular.':'Há comprovantes aguardando conferência. Toque para abrir a administração.',icon:'/icon.svg',tag,data:{url:'/gestao/2027#conferencia'}}));
 });
 self.addEventListener('notificationclick',event=>{
  event.notification.close();
- const target=new URL('/caixinha-2027/admin#conferencia',self.location.origin).href;
+ const target=new URL('/gestao/2027#conferencia',self.location.origin).href;
  event.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(async windows=>{
-  for(const win of windows){if(new URL(win.url).pathname==='/caixinha-2027/admin'){await win.focus();return win.navigate(target);}}
+  for(const win of windows){if(['/gestao/2027','/gestao/2027/','/caixinha-2027/admin'].includes(new URL(win.url).pathname)){await win.focus();return win.navigate(target);}}
   return self.clients.openWindow(target);
  }));
 });

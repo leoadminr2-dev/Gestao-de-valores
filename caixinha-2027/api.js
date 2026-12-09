@@ -214,6 +214,9 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
         await database().query('DELETE FROM cx27.admin_push_devices WHERE admin_email=$1 AND endpoint=$2',[email,s.endpoint]);
         respond(res,200,{success:true});return;
       }
+      if(p==='/api/2027/admin/summary'&&req.method==='GET'){
+        const q=await database().query("SELECT (SELECT count(*)::int FROM cx27.members WHERE status='active') AS active,(SELECT count(*)::int FROM cx27.receipts WHERE status='pending') AS pending,(SELECT coalesce(sum(amount_cents),0)::text FROM cx27.ledger) AS received");const row=q.rows[0];respond(res,200,{activeMembers:row.active,pendingCount:row.pending,receivedCents:row.received});return;
+      }
       if(p==='/api/2027/admin/finance'&&req.method==='GET'){respond(res,200,await fin.dashboard(database()));return;}
       if(p==='/api/2027/admin/obligations'&&req.method==='POST'){respond(res,200,await fin.setObligations(database(),await bodyJson(req),email));return;}
       if(p==='/api/2027/admin/loan'&&req.method==='POST'){respond(res,201,await fin.issueLoan(database(),await bodyJson(req),email));return;}
@@ -241,7 +244,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
           db.query('SELECT n.event_id,n.number,n.member_id,m.full_name FROM cx27.event_numbers n JOIN cx27.members m ON m.id=n.member_id ORDER BY n.event_id,n.number LIMIT 10000'),
           db.query("SELECT count(*)::int AS total FROM cx27.receipts WHERE status='pending'")
         ]);
-        respond(res,200,{members:members.rows,receipts:receipts.rows,events:events.rows,numbers:numbers.rows,pendingCount:pending.rows[0].total});return;
+        respond(res,200,{members:members.rows,receipts:receipts.rows,events:events.rows,numbers:numbers.rows,pendingCount:pending.rows[0].total,adminEmail:email});return;
       }
       if(p==='/api/2027/admin/member'&&req.method==='POST'){
         const b=await bodyJson(req);

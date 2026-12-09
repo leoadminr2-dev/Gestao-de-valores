@@ -4,12 +4,18 @@
  const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const brl=n=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(Number(n||0)/100);
  let state=null,pushReg=null,pushSettings=null,finance=null;
+ const sections=new Set(['financeiro','associados','mensalidades','emprestimos','conferencia','eventos','auditoria','notificacoes']);
+ const section=()=>{const s=location.hash.slice(1);return sections.has(s)?s:'financeiro';};
+ function showSection(){const s=section();for(const panel of document.querySelectorAll('[data-admin-panel]'))panel.hidden=panel.dataset.adminPanel!==s;for(const b of document.querySelectorAll('[data-section]')){if(b.dataset.section===s)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');} $('adminLogin').href='/?area=2027&secao='+s;}
+ document.querySelector('.admin-nav').addEventListener('click',e=>{const b=e.target.closest('[data-section]');if(b&&sections.has(b.dataset.section)){location.hash=b.dataset.section;showSection();}});
+ window.addEventListener('hashchange',showSection);showSection();
+ $('adminLogout').onclick=async()=>{try{const r=await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'});if(!r.ok)throw Error('Não foi possível encerrar a sessão.');state=null;finance=null;$('content').hidden=true;location.replace('/');}catch(e){tell(e.message,true);}};
  const canPush=()=>window.isSecureContext&&'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
  function tell(t,bad=false){$('message').className='note'+(bad?' bad':'');$('message').textContent=t;}
  async function api(path,method='GET',body){
   const r=await fetch('/api/2027/admin/'+path,{method,credentials:'same-origin',cache:'no-store',headers:body?{'Content-Type':'application/json'}:{},...(body?{body:JSON.stringify(body)}:{})});
   const d=await r.json().catch(()=>({error:'Falha na rede.'}));
-  if(!r.ok)throw Error(d.error||'Não foi possível executar esta operação.');return d;
+  if(!r.ok){const err=Error(d.error||'Não foi possível executar esta operação.');err.status=r.status;throw err;}return d;
  }
  function keyBytes(key){const s=atob(key.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-key.length%4)%4));return Uint8Array.from(s,c=>c.charCodeAt(0));}
  function pushNote(message){$('pushStatus').textContent=message;}
@@ -45,10 +51,10 @@
  };
  async function refresh(){
   try{
-   state=await api('dashboard');$('content').hidden=false;
+   state=await api('dashboard');$('content').hidden=false;$('adminLogin').hidden=true;$('adminLogout').hidden=false;$('adminIdentity').textContent=state.adminEmail||'';showSection();
    if(!pushSettings)checkPush();
    const ms=state.members||[], rs=(state.receipts||[]).slice().sort((a,b)=>Number(b.status==='pending')-Number(a.status==='pending')),es=state.events||[],ns=state.numbers||[];
-   $('pendingBadge').textContent=Number(state.pendingCount??rs.filter(x=>x.status==='pending').length)+' pendente(s)';
+   const pending=Number(state.pendingCount??rs.filter(x=>x.status==='pending').length);$('pendingBadge').textContent=pending+' pendente(s)';$('navPending').textContent=String(pending);$('navPending').hidden=!pending;
    $('members').innerHTML=ms.length?ms.map(m=>'<tr><td><strong>'+esc(m.full_name)+'</strong><br><small>CPF ***.***.'+esc(m.cpf_last4)+'</small></td><td>'+esc(m.phone)+'<br><small>'+esc(m.address)+'</small></td><td>'+esc(m.status==='pending'?'Aguardando':m.status==='active'?'Ativo':'Bloqueado')+'<br><small>'+esc(new Date(m.created_at).toLocaleDateString('pt-BR'))+'</small></td><td><div class="actions">'+
     (m.status!=='active'?'<button data-member="'+esc(m.id)+'" data-status="active">Aprovar</button>':'')+
     (m.status!=='blocked'?'<button class="danger" data-member="'+esc(m.id)+'" data-status="blocked">Bloquear</button>':'')+(m.status==='active'?'<button type="button" class="secondary" data-reset-member="'+esc(m.id)+'">Recuperar senha</button>':'')+
@@ -65,7 +71,7 @@
    }).join(''):'<tr><td colspan="5">Nenhum evento cadastrado.</td></tr>';
    refreshFinance().catch(e=>{$('financeTotals').textContent='Falha no painel financeiro: '+e.message;});
    tell('Painel atualizado. Cadastros pendentes: '+ms.filter(x=>x.status==='pending').length+' • Comprovantes aguardando: '+Number(state.pendingCount??rs.filter(x=>x.status==='pending').length));
-  }catch(e){$('content').hidden=true;tell(e.message+' Acesse a Gestão de Valores com sua conta autorizada antes de voltar.',true);}
+  }catch(e){$('content').hidden=true;$('adminIdentity').textContent='';$('adminLogout').hidden=true;$('adminLogin').hidden=false;showSection();if(e.status===401||e.status===403){location.replace($('adminLogin').href);return;}tell(e.message+' Atualize o painel ou entre novamente na Gestão de Valores.',true);}
  }
  const months=Array.from({length:12},(_,i)=>'2027-'+String(i+1).padStart(2,'0'));
  const options=months.map(m=>'<option value="'+m+'">'+m+'</option>').join('');
@@ -122,5 +128,5 @@
    }else if(b.dataset.event){await api('event-status','POST',{eventId:b.dataset.event,status:b.dataset.eventstatus});}
    await refresh();
   }catch(err){tell(err.message,true);}finally{b.disabled=false;}
- });refresh().then(()=>{if(location.hash==='#conferencia'&&!$('content').hidden)$('conferencia').scrollIntoView();});
+ });refresh();
 })();
