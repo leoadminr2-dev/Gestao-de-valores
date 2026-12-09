@@ -113,6 +113,7 @@ async function dataHandler(req,res,url){
   if(req.method==='PUT' && url.pathname==='/api/state'){
     const b=await bodyJson(req);
     if(!b.data || typeof b.data !== 'object' || Array.isArray(b.data) || typeof b.version !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(b.version)) {respond(res,400,{error:'Formato de sincronização inválido.'});return;}
+    if(['transactions','loans','dues'].some(k=>Array.isArray(b.data[k])&&b.data[k].some(x=>x&&['date','month','paidDate','dueDate'].some(key=>/^2027-/.test(String(x[key]||'')))))){respond(res,400,{error:'Registros de 2027 devem ser geridos no exercício 2027.'});return;}
     const newVersion=new Date().toISOString();
     const r=await dataApi(`app_state?slot=eq.primary&updated_at=eq.${encodeURIComponent(b.version)}`,access,{
       method:'PATCH',prefer:'return=representation',body:{data:b.data,updated_by:access.email,updated_at:newVersion}
@@ -160,7 +161,7 @@ function staticFile(res,urlPath){
     '/associado':'portal-participant.html','/comprovantes-admin':'portal-admin.html','/portal-participant.js':'portal-participant.js','/portal-admin.js':'portal-admin.js',
     '/manifest.webmanifest':'manifest.webmanifest','/sw.js':'sw.js', '/icon.svg':'icon.svg',
     '/caixinha-2027':'caixinha-2027/associado.html','/caixinha-2027/':'caixinha-2027/associado.html',
-    '/caixinha-2027/admin':'caixinha-2027/admin.html',
+    '/gestao/2027':'caixinha-2027/admin.html','/gestao/2027/':'caixinha-2027/admin.html','/caixinha-2027/admin':'caixinha-2027/admin.html',
     '/caixinha-2027/associado.js':'caixinha-2027/associado.js', '/caixinha-2027/admin.js':'caixinha-2027/admin.js'};
   if(!paths[urlPath]){respond(res,404,{error:'Não encontrado.'});return;}
   const file=path.join(BASE,paths[urlPath]);
@@ -187,6 +188,7 @@ const server=http.createServer(async(req,res)=>{
       return;
     }
     if(req.method!=='GET'&&req.method!=='HEAD'){respond(res,405,{error:'Método não permitido.'});return;}
+    if(url.pathname==='/caixinha-2027/admin'||url.pathname==='/caixinha-2027/admin/'){headers(res,'text/plain; charset=utf-8');res.writeHead(302,{Location:'/gestao/2027'});res.end('A administração agora está na Gestão de Valores.');return;}
     staticFile(res,url.pathname);
   }catch(e){console.error('Erro de solicitação:',e.name ||'Error');if(!res.headersSent)respond(res,e.status||503,{error:'Serviço temporariamente indisponível. Tente novamente.'});}
 });
