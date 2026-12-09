@@ -25,8 +25,8 @@ async function send(subscription,kind='receipt',tag='cx27-review'){
  await webpush.sendNotification(s,JSON.stringify({title:TITLE,body:kind==='test'?'Notificações ativadas neste celular.':BODY,tag,url:'/caixinha-2027/admin#conferencia'}),{vapidDetails:vapid(),TTL:86400,urgency:'high',timeout:8000});
 }
 function createPush(db){
- let running=false,timer=null;
- function kick(delay=0){if(timer)clearTimeout(timer);timer=setTimeout(()=>{timer=null;drain().catch(e=>console.error('CX27 push worker:',e.code||e.name));},delay);timer.unref?.();}
+ let running=false,timer=null,rerun=false;
+ function kick(delay=0){if(running&&delay===0){rerun=true;return;}if(timer)clearTimeout(timer);timer=setTimeout(()=>{timer=null;drain().catch(e=>console.error('CX27 push worker:',e.code||e.name));},delay);timer.unref?.();}
  async function drain(){
   if(running)return;running=true;
   try{
@@ -46,7 +46,7 @@ function createPush(db){
    }));
    const next=await pool.query("SELECT extract(epoch FROM (min(next_attempt)-now()))::float8 AS seconds FROM cx27.admin_push_queue WHERE state='pending'");
    const seconds=next.rows[0]?.seconds;if(seconds!==null&&seconds!==undefined)kick(Math.max(1000,Math.min(900000,seconds*1000)));
-  }finally{running=false;}
+  }finally{running=false;if(rerun){rerun=false;kick();}}
  }
  return {kick};
 }
