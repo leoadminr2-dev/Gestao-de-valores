@@ -121,7 +121,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
   async function route(req,res,url) {
     const p=url.pathname;
     if(p==='/api/2027/ready'&&req.method==='GET'){
-      try{const q=await database().query("SELECT current_database() AS db, count(*)::int AS tables FROM information_schema.tables WHERE table_schema='cx27' AND table_name IN ('members','sessions','receipts','ledger','events','event_numbers')"); if(q.rows[0].db!=='caixinha_2027'||q.rows[0].tables!==6)throw fail('Banco 2027 incompleto.',503);respond(res,200,{ready:true,registrationOpen:process.env.CAIXINHA27_REGISTRATION_OPEN==='true'});}
+      try{const q=await database().query("SELECT current_database() AS db, count(*)::int AS tables FROM information_schema.tables WHERE table_schema='cx27' AND table_name IN ('members','sessions','receipts','ledger','events','event_numbers','member_simulations','admin_push_devices','admin_push_queue','monthly_obligations','loans','loan_interest_due','audit_log','password_resets')"); if(q.rows[0].db!=='caixinha_2027'||q.rows[0].tables!==14)throw fail('Banco 2027 incompleto.',503);respond(res,200,{ready:true,registrationOpen:process.env.CAIXINHA27_REGISTRATION_OPEN==='true'});}
       catch{respond(res,503,{ready:false});}
       return;
     }
@@ -199,7 +199,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
         const b=await bodyJson(req),s=validatedSubscription(b.subscription),db=database();
         const q=await db.query("INSERT INTO cx27.admin_push_devices(admin_email,endpoint,subscription) SELECT $1,$2,$3::jsonb WHERE (SELECT count(*) FROM cx27.admin_push_devices WHERE admin_email=$1)<8 OR EXISTS(SELECT 1 FROM cx27.admin_push_devices WHERE endpoint=$2 AND admin_email=$1) ON CONFLICT(endpoint) DO UPDATE SET subscription=EXCLUDED.subscription,updated_at=now() WHERE cx27.admin_push_devices.admin_email=EXCLUDED.admin_email RETURNING id",[email,s.endpoint,JSON.stringify(s)]);
         if(!q.rowCount)throw fail('Limite de aparelhos ou inscrição vinculada ao outro responsável. Desative a inscrição anterior.',409);
-        respond(res,200,{success:true});return;
+        push.kick();respond(res,200,{success:true});return;
       }
       if(p==='/api/2027/admin/push/test'&&req.method==='POST'){
         const b=await bodyJson(req),s=validatedSubscription(b.subscription);
@@ -246,9 +246,12 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       if(p==='/api/2027/admin/member'&&req.method==='POST'){
         const b=await bodyJson(req);
         if(!ID_RE.test(String(b.memberId||''))||!['active','blocked'].includes(b.status))throw fail('Dados inválidos.');
-        const q=await database().query('UPDATE cx27.members SET status=$2,approved_at=CASE WHEN $2=\'active\' THEN now() ELSE approved_at END,approved_by=$3 WHERE id=$1 RETURNING id,status',[b.memberId,b.status,a.email]);
-        if(b.status==='blocked')await database().query('DELETE FROM cx27.sessions WHERE member_id=$1',[b.memberId]);
-        respond(res,q.rowCount?200:404,{success:q.rowCount>0});return;
+        await fin.transaction(database(),async db=>{
+          const before=await fin.memberLock(db,b.memberId);
+          await db.query("UPDATE cx27.members SET status=$2,approved_at=CASE WHEN $2='active' THEN now() ELSE approved_at END,approved_by=$3 WHERE id=$1",[b.memberId,b.status,a.email]);
+          if(b.status==='blocked')await db.query('DELETE FROM cx27.sessions WHERE member_id=$1',[b.memberId]);
+          await fin.audit(db,'member',b.memberId,'status',email,{before:before.status,after:b.status});
+        });respond(res,200,{success:true});return;
       }
       if(p==='/api/2027/admin/review'&&req.method==='POST'){
         const b=await bodyJson(req),id=String(b.receiptId||''),decision=String(b.decision||''),notes=String(b.notes||'').trim();
