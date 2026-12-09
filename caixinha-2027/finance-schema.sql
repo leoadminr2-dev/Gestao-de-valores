@@ -11,3 +11,7 @@ REVOKE ALL ON cx27.monthly_obligations,cx27.loans,cx27.audit_log,cx27.password_r
 GRANT SELECT,INSERT,UPDATE ON cx27.monthly_obligations,cx27.loans,cx27.password_resets TO caixinha27_api;
 GRANT SELECT,INSERT ON cx27.audit_log TO caixinha27_api;
 GRANT USAGE,SELECT ON SEQUENCE cx27.audit_log_id_seq TO caixinha27_api;
+CREATE TABLE IF NOT EXISTS cx27.loan_interest_due(loan_id uuid NOT NULL REFERENCES cx27.loans(id),competence text NOT NULL CHECK(competence ~ '^2027-(0[1-9]|1[0-2])$'),amount_cents integer NOT NULL CHECK(amount_cents BETWEEN 0 AND 20000000),updated_by text NOT NULL,updated_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(loan_id,competence));
+REVOKE ALL ON cx27.loan_interest_due FROM PUBLIC;
+GRANT SELECT,INSERT,UPDATE ON cx27.loan_interest_due TO caixinha27_api;
+ALTER TABLE cx27.monthly_obligations ADD COLUMN IF NOT EXISTS quota_count integer NOT NULL DEFAULT 1 CHECK(quota_count BETWEEN 1 AND 100);
