@@ -110,11 +110,12 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
   async function route(req,res,url) {
     const p=url.pathname;
     if(p==='/api/2027/ready'&&req.method==='GET'){
-      try{const q=await database().query("SELECT current_database() AS db, count(*)::int AS tables FROM information_schema.tables WHERE table_schema='cx27' AND table_name IN ('members','sessions','receipts','ledger','events','event_numbers')"); if(q.rows[0].db!=='caixinha_2027'||q.rows[0].tables!==6)throw fail('Banco 2027 incompleto.',503);respond(res,200,{ready:true});}
+      try{const q=await database().query("SELECT current_database() AS db, count(*)::int AS tables FROM information_schema.tables WHERE table_schema='cx27' AND table_name IN ('members','sessions','receipts','ledger','events','event_numbers')"); if(q.rows[0].db!=='caixinha_2027'||q.rows[0].tables!==6)throw fail('Banco 2027 incompleto.',503);respond(res,200,{ready:true,registrationOpen:process.env.CAIXINHA27_REGISTRATION_OPEN==='true'});}
       catch{respond(res,503,{ready:false});}
       return;
     }
     if(p==='/api/2027/register'&&req.method==='POST'){
+      if(process.env.CAIXINHA27_REGISTRATION_OPEN!=='true')throw fail('Cadastros ainda não foram liberados pelos responsáveis.',503);
       rate(req,'register',5);const b=await bodyJson(req);
       const name=String(b.fullName||'').trim().replace(/\s+/g,' '),cpf=cpfDigits(b.cpf);
       const phone=String(b.phone||'').replace(/\D/g,''),address=String(b.address||'').trim().replace(/\s+/g,' ');
