@@ -80,3 +80,13 @@ test('banco 2027 exclusivo: cadastro, sessão, comprovante, lançamento e númer
   await pool.end();
  }
 });
+
+
+test('convite inicial exige segredo aleatório correto e não expirado',()=>{
+ const {validInvite}=require('../caixinha-2027/api');const {createHash}=require('node:crypto');
+ const token='a'.repeat(64), hash=createHash('sha256').update(token).digest('hex'), now=Date.parse('2027-01-01T00:00:00Z');
+ assert.equal(validInvite(token,hash,'2027-01-02T00:00:00Z',now),true);
+ for(const bad of ['', 'b'.repeat(64),null])assert.equal(validInvite(bad,hash,'2027-01-02T00:00:00Z',now),false);
+ assert.equal(validInvite(token,hash,'2027-01-01T00:00:00Z',now),false);
+ assert.equal(validInvite(token,hash,'invalid',now),false);
+});
