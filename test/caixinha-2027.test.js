@@ -1,0 +1,82 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {cpfDigits,validDate,fileOk,parseReceipt,MAX_BYTES}=require('../caixinha-2027/api');
+
+test('CPF válido e variações de pontuação',()=>{
+ assert.equal(cpfDigits('529.982.247-25'),'52998224725');
+ assert.equal(cpfDigits('52998224725'),'52998224725');
+});
+test('CPF inválido ou repetido não entra no cadastro',()=>{
+ for(const cpf of ['111.111.111-11','123.456.789-00','00000000000','abc','123456789'])assert.equal(cpfDigits(cpf),'');
+});
+test('datas obrigatoriamente pertencem ao exercício de 2027 e são reais',()=>{
+ assert.equal(validDate('2027-12-11'),true);
+ assert.equal(validDate('2027-02-29'),false);
+ assert.equal(validDate('2027-02-30'),false);
+ assert.equal(validDate('2026-12-11'),false);
+ assert.equal(validDate('2027-13-01'),false);
+ assert.equal(validDate('2027-01-01'),true);
+});
+test('assinaturas reais dos anexos e tamanho',()=>{
+ assert.equal(MAX_BYTES,1024*1024);
+ assert.equal(fileOk(Buffer.from([255,216,255,0,0,0]),'image/jpeg'),true);
+ assert.equal(fileOk(Buffer.from('%PDF-1.7 extra'), 'application/pdf'),true);
+ assert.equal(fileOk(Buffer.from('not a PDF'), 'application/pdf'),false);
+ assert.equal(fileOk(Buffer.from('hello'), 'text/plain'),false);
+});
+test('comprovantes de 2026 são bloqueados para não misturar exercícios',()=>{
+ assert.throws(()=>parseReceipt({paidOn:'2026-11-03',amountCents:5000,allocations:[],fileType:'application/pdf'}),/2027/);
+});
+test('valor inválido é rejeitado',()=>{
+ assert.throws(()=>parseReceipt({paidOn:'2027-01-10',amountCents:-1,allocations:[{category:'Mensalidade',amountCents:-1}],fileType:'application/pdf'}),/Valor inválido|data válida/);
+});
+
+
+test('associado pode corrigir rateio rejeitado e manter arquivo original',()=>{
+ const data={paidOn:'2027-02-05',amountCents:10000,allocations:[
+  {category:'Mensalidade',amountCents:5000,competence:'2027-02'},
+  {category:'Rifa',amountCents:5000}
+ ],notes:'Ajuste de finalidade'};
+ const valid=parseReceipt(data,false,'2027-02-06');
+ assert.equal(valid.cents,10000);
+ assert.equal(valid.allocations.length,2);
+ assert.equal(valid.notes,'Ajuste de finalidade');
+ assert.equal(valid.bytes,undefined);
+});
+test('a correção recusa soma divergente, mês inválido e depósito futuro',()=>{
+ const base={paidOn:'2027-02-05',amountCents:5000,allocations:[{category:'Mensalidade',amountCents:5000,competence:'2027-02'}]};
+ assert.throws(()=>parseReceipt({...base,amountCents:6000},false,'2027-02-06'),/soma/);
+ assert.throws(()=>parseReceipt({...base,allocations:[{category:'Mensalidade',amountCents:5000,competence:'2026-12'}]},false,'2027-02-06'),/competência/);
+ assert.throws(()=>parseReceipt(base,false,'2027-02-04'),/data válida/);
+});
+
+test('banco 2027 exclusivo: cadastro, sessão, comprovante, lançamento e números em transação revertida', {skip:!process.env.CAIXINHA27_DATABASE_URL}, async()=>{
+ const {Pool}=require('pg');
+ const {randomBytes}=require('node:crypto');
+ const pool=new Pool({connectionString:process.env.CAIXINHA27_DATABASE_URL,connectionTimeoutMillis:15000});
+ let db;
+ try {
+  db=await pool.connect();
+  assert.equal((await db.query('SELECT current_database() AS db')).rows[0].db,'caixinha_2027');
+  await db.query('BEGIN');
+  const h=()=>randomBytes(32).toString('hex');
+  const member=(await db.query("INSERT INTO cx27.members(full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash) VALUES('TESTE AUTOMATIZADO', $1,'0000','00000000000','ENDERECO SINTETICO', $2,$3) RETURNING id,status",[h(),h().slice(0,32),h()+h()])).rows[0];
+  assert.equal(member.status,'pending');
+  await db.query("UPDATE cx27.members SET status='active' WHERE id=$1",[member.id]);
+  await db.query("INSERT INTO cx27.sessions(token_hash,member_id,expires_at) VALUES($1,$2,now()+interval '1 day')",[h(),member.id]);
+  const receipt=(await db.query("INSERT INTO cx27.receipts(member_id,paid_on,amount_cents,allocations,mime,filename,file_bytes,file_sha256) VALUES($1,'2027-01-01',100,'[]','application/pdf','test.pdf',$2,$3) RETURNING id,status",[member.id,Buffer.from('%PDF-TESTE'),h()])).rows[0];
+  assert.equal(receipt.status,'pending');
+  await db.query("INSERT INTO cx27.ledger(member_id,receipt_id,line_index,category,amount_cents,approved_by) VALUES($1,$2,0,'Mensalidade',100,'teste')",[member.id,receipt.id]);
+  await db.query("UPDATE cx27.receipts SET status='approved' WHERE id=$1",[receipt.id]);
+  assert.equal(Number((await db.query('SELECT sum(amount_cents) AS total FROM cx27.ledger WHERE member_id=$1',[member.id])).rows[0].total),100);
+  const event=(await db.query("INSERT INTO cx27.events(title,total_numbers) VALUES('TESTE AUTOMATIZADO',5) RETURNING id")).rows[0];
+  await db.query("INSERT INTO cx27.event_numbers(event_id,number,member_id) VALUES($1,1,$2)",[event.id,member.id]);
+  await db.query('SAVEPOINT duplicate_number');
+  await assert.rejects(db.query("INSERT INTO cx27.event_numbers(event_id,number,member_id) VALUES($1,1,$2)",[event.id,member.id]),{code:'23505'});
+  await db.query('ROLLBACK TO SAVEPOINT duplicate_number');
+ } finally {
+  if(db){try{await db.query('ROLLBACK');}finally{db.release();}}
+  await pool.end();
+ }
+});
