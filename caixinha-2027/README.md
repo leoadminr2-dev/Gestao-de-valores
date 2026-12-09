@@ -53,3 +53,11 @@ Nova área do associado **isolada do exercício de 2026**. Não altera a base, o
 - Alertas de comprovantes são reenviados diariamente quando o servidor está ativo. No plano gratuito, suspensão do servidor pode atrasar alertas.
 - A impressão do extrato e do painel permite salvar PDF pelo navegador. Não inclui simulados no relatório oficial.
 - Não abrir cadastros públicos antes de confirmar regulamento, entrega dos alertas e testes reais em dois dispositivos.
+
+## Administração unificada
+
+- Gestão de Valores: `/` (exercício histórico 2026) e `/gestao/2027` (exercício 2027).
+- Central de Associados 2027 permanece em `/caixinha-2027`. O endereço administrativo anterior `/caixinha-2027/admin` redireciona para o novo menu, preservando o fragmento de navegação pelo navegador.
+- Ambas as áreas administrativas usam a mesma autenticação Neon, com os dois responsáveis autorizados. Uma notificação abre diretamente `/gestao/2027#conferencia` e, se necessário, o login central retorna ao exercício solicitado.
+- O painel antigo não grava novos lançamentos, empréstimos ou mensalidades de 2027. A auditoria prévia confirmou ausência de registros de 2027 nesse conjunto histórico; nenhum dado foi migrado, apagado ou copiado entre os bancos.
+- O resumo de 2027 na navegação de 2026 é consulta autenticada e somente leitura. O extrato do associado, aprovação, empréstimos, cotas, notificações e relatórios de 2027 continuam usando a mesma API e o mesmo banco de 2027.
