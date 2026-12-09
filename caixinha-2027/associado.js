@@ -13,15 +13,19 @@
  const groupFor=cat=>groups.find(g=>g.cats.includes(cat));
  let activeCategory='';
  let data=null, selected=new Map(), correctingId='';
- let invite=new URLSearchParams(location.hash.slice(1)).get('convite')||'';
+ const fragment=new URLSearchParams(location.hash.slice(1));
+ let resetToken=fragment.get('redefinir')||'';if(!/^[a-f0-9]{64}$/.test(resetToken))resetToken='';
+ let invite=fragment.get('convite')||'';
  if(!/^[a-f0-9]{64}$/.test(invite))invite='';
- if(invite)history.replaceState(null,'',location.pathname+location.search);
+ if(invite||resetToken)history.replaceState(null,'',location.pathname+location.search);
  const tell=(s,bad=false)=>{const el=$('alert');el.hidden=false;el.textContent=s;el.className='notice'+(bad?' bad':'');window.scrollTo({top:0,behavior:'smooth'});};
  async function api(path,method='GET',body){
   const r=await fetch('/api/2027/'+path,{method,headers:body?{'Content-Type':'application/json'}:{},credentials:'same-origin',cache:'no-store',...(body?{body:JSON.stringify(body)}:{})});
   const d=await r.json().catch(()=>({error:'Falha na conexão'}));if(!r.ok)throw Error(d.error||'Operação não concluída.');return d;
  }
- function authMode(mode){$('loginForm').hidden=mode!=='login';$('registerForm').hidden=mode!=='register';$('showLogin').classList.toggle('selected',mode==='login');$('showRegister').classList.toggle('selected',mode==='register');}
+ function authMode(mode){$('resetPasswordForm').hidden=mode!=='reset';$('loginForm').hidden=mode!=='login';$('registerForm').hidden=mode!=='register';$('showLogin').classList.toggle('selected',mode==='login');$('showRegister').classList.toggle('selected',mode==='register');}
+ if(resetToken)authMode('reset');
+ $('resetPasswordForm').onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;try{await api('password/reset','POST',{token:resetToken,password:$('newPassword').value});resetToken='';$('resetPasswordForm').reset();authMode('login');tell('Senha redefinida. Entre com seu CPF e a nova senha.');}catch(err){tell(err.message,true);}finally{btn.disabled=false;}};
  $('showLogin').onclick=()=>authMode('login');$('showRegister').disabled=true;
  $('showRegister').onclick=()=>authMode('register');
  api('ready').then(r=>{if(r.ready&&(r.registrationOpen||invite)){$('showRegister').disabled=false;if(invite){authMode('register');tell('Convite individual: preencha seus dados e crie sua senha para ativar o acesso.');}}else{$('showRegister').textContent='Cadastros em breve';}}).catch(()=>{$('showRegister').textContent='Cadastros em breve';});
@@ -57,11 +61,12 @@
  function allocRow(g,initial={}){
   if(allocations().length>=20){tell('Limite de 20 itens por comprovante.',true);syncChoices();return;}
   const root=document.createElement('div');root.className='item allocation';root.dataset.group=g.id;
-  root.innerHTML='<div class="flex"><h3>'+esc(g.title)+'</h3><button type="button" class="secondary remove">Remover item</button></div><div class="grid2"><div class="typeField"><label>Tipo de pagamento</label><select class="cat">'+g.cats.map(cat=>'<option>'+esc(cat)+'</option>').join('')+'</select></div><div><label>Valor pago (R$)</label><input class="part" inputmode="decimal" placeholder="50,00" required></div></div><div class="grid2"><div class="monthField"><label>Mês de referência</label><input class="month" type="month" min="2027-01" max="2027-12"></div><div class="eventField"><label>Nome da rifa ou evento</label><input class="event" maxlength="90"></div></div><div class="actions"><button type="button" class="secondary more">+ Outro item desta categoria</button></div>';
-  const cat=root.querySelector('.cat'),part=root.querySelector('.part'),month=root.querySelector('.month'),event=root.querySelector('.event');
+  root.innerHTML='<div class="flex"><h3>'+esc(g.title)+'</h3><button type="button" class="secondary remove">Remover item</button></div><div class="grid2"><div class="typeField"><label>Tipo de pagamento</label><select class="cat">'+g.cats.map(cat=>'<option>'+esc(cat)+'</option>').join('')+'</select></div><div><label>Valor pago (R$)</label><input class="part" inputmode="decimal" placeholder="50,00" required></div></div><div class="grid2"><div class="monthField"><label>Mês de referência</label><input class="month" type="month" min="2027-01" max="2027-12"></div><div class="eventField"><label>Nome da rifa ou evento</label><input class="event" maxlength="90"></div><div class="loanField" hidden><label>Empréstimo correspondente</label><select class="loan"><option value="">Selecione</option></select></div></div><div class="actions"><button type="button" class="secondary more">+ Outro item desta categoria</button></div>';
+  const cat=root.querySelector('.cat'),part=root.querySelector('.part'),month=root.querySelector('.month'),event=root.querySelector('.event'),loan=root.querySelector('.loan');
+  for(const l of data?.finance?.loans||[]){const option=document.createElement('option');option.value=l.id;option.textContent=l.issued_on+' • '+brl(l.principal_cents)+' • saldo '+brl(Number(l.principal_cents)-Number(l.principal_paid));loan.append(option);}loan.value=initial.loanId||'';
   cat.value=g.cats.includes(initial.category)?initial.category:g.cats[0];if(initial.amountCents)part.value=moneyInput(initial.amountCents);month.value=initial.competence||'';event.value=initial.eventName||'';
   root.querySelector('.typeField').hidden=g.cats.length===1;
-  function fields(){const isEvent=['Rifa','Evento'].includes(cat.value);root.querySelector('.eventField').hidden=!isEvent;event.required=cat.value==='Evento';month.required=['Mensalidade','Juros de mensalidade','Pagamento de empréstimo','Juros de empréstimo'].includes(cat.value);if(!isEvent)event.value='';}
+  function fields(){const isEvent=['Rifa','Evento'].includes(cat.value);root.querySelector('.eventField').hidden=!isEvent;event.required=cat.value==='Evento';month.required=['Mensalidade','Juros de mensalidade','Pagamento de empréstimo','Juros de empréstimo'].includes(cat.value);if(!isEvent)event.value='';const isLoan=['Pagamento de empréstimo','Juros de empréstimo'].includes(cat.value);root.querySelector('.loanField').hidden=!isLoan;loan.required=isLoan;if(!isLoan)loan.value='';}
   fields();cat.onchange=()=>{fields();paymentSummary();};root.addEventListener('input',paymentSummary);root.addEventListener('change',paymentSummary);
   root.querySelector('.remove').onclick=()=>{root.remove();paymentSummary();};root.querySelector('.more').onclick=()=>allocRow(g);
   $('allocationList').appendChild(root);paymentSummary();
@@ -85,14 +90,33 @@
   const approved=sums(g,'approved'),pending=sums(g,'pending'),rejected=sums(g,'rejected');
   $('categoryStats').innerHTML=[['Conferido',approved],['Pendente',pending],['Correção solicitada',rejected]].map(([label,value])=>'<div class="stat">'+esc(label)+'<strong>'+brl(value)+'</strong></div>').join('');
   $('categoryRows').innerHTML=entries.filter(a=>g.cats.includes(a.category)).map(a=>'<tr><td>'+esc([a.competence,a.eventName].filter(Boolean).join(' • ')||String(a.paidOn).slice(0,10))+'</td><td>'+brl(a.amountCents)+'</td><td>'+status(a.status)+'</td></tr>').join('')||'<tr><td colspan="3">Nenhum pagamento informado.</td></tr>';
+  renderFinance(g);
   let sr=(scenario?.rows||[]).filter(r=>simValue(g,r)>0||(g.id==='emprestimo'&&Number(r.loanReceived)>0));const total=sr.reduce((n,r)=>n+simValue(g,r),0);
   $('categorySimulation').innerHTML=scenario?.fictional?'<h3 style="margin-top:20px">Simulação — não é lançamento real</h3><p class="help">Total simulado: <strong>'+brl(total)+'</strong>'+(g.id==='emprestimo'?' • Recebido na simulação: '+brl(sr.reduce((n,r)=>n+Number(r.loanReceived||0),0)):'')+'</p><div class="scroller"><table><thead><tr><th>Mês</th><th>Pagamento simulado</th>'+(g.id==='emprestimo'?'<th>Recebido</th><th>Saldo devedor simulado</th>':'')+'</tr></thead><tbody>'+sr.map(r=>'<tr><td>'+esc(r.month)+'</td><td>'+brl(simValue(g,r))+'</td>'+(g.id==='emprestimo'?'<td>'+brl(r.loanReceived)+'</td><td>'+(r.loanClosingBalance==null?'—':brl(r.loanClosingBalance))+'</td>':'')+'</tr>').join('')+'</tbody></table></div>':'';
  }
+ function renderFinance(g){
+  const f=data?.finance||{},root=$('categoryFinance');root.replaceChildren();
+  const table=(title,head,rows)=>'<h3 style="margin-top:20px">'+esc(title)+'</h3><div class="scroller"><table><thead><tr>'+head.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+  if(['mensalidade','juros-mensalidade'].includes(g.id)){
+   const rows=Array.from({length:11},(_,i)=>{const m='2027-'+String(i+1).padStart(2,'0'),o=(f.obligations||[]).find(x=>x.competence===m&&g.cats.includes(x.category));if(!o)return [m,'—','—','—','A configurar'];const outstanding=Number(o.amount_cents)-Number(o.paid_cents);return [m,o.due_on,String(o.quota_count),brl(o.amount_cents)+' / '+brl(o.paid_cents),outstanding===0?'Quitado':(o.due_on<f.today?'Em atraso':'Em aberto')+' • '+brl(outstanding)];});
+   root.innerHTML=table('Calendário de janeiro a novembro',['Mês','Vencimento','Cotas','Devido / pago','Situação'],rows);
+  }else if(g.id==='emprestimo'){
+   const rows=(f.loans||[]).map(l=>[l.issued_on,l.due_on,brl(l.principal_cents),brl(l.principal_paid),brl(Number(l.principal_cents)-Number(l.principal_paid)),(Number(l.monthly_rate_bps)/100).toFixed(2)+'%']);
+   root.innerHTML=rows.length?table('Empréstimos reais',['Concessão','Vencimento','Principal','Devolvido','Saldo','Taxa mensal'],rows):'<p class="help">Nenhum empréstimo real concedido.</p>';
+  }else if(g.id==='juros-emprestimo'){
+   const rows=(f.interest||[]).map(i=>[i.competence,(f.loans||[]).find(l=>l.id===i.loan_id)?.issued_on||'—',brl(i.amount_cents),brl(i.paid_cents),brl(Number(i.amount_cents)-Number(i.paid_cents))]);
+   root.innerHTML=rows.length?table('Juros contratados e registrados',['Mês','Empréstimo de','Devido','Pago','Em aberto'],rows):'<p class="help">Nenhum juro real configurado.</p>';
+  }
+ }
+ $('printStatement').onclick=()=>{tab('ledger');$('ledgerFilter').value='';renderLedger();window.print();};
  $('categoryCards').onclick=e=>{const b=e.target.closest('[data-category]');if(!b)return;activeCategory=b.dataset.category;renderCategories();$('categoryDetail').scrollIntoView({behavior:'smooth',block:'start'});};
  $('closeCategory').onclick=()=>{activeCategory='';renderCategories();};
  paymentSummary();
  function cents(s){
-  const v=String(s||'').trim().replace(/[R$\s.]/g,'').replace(',','.');if(!/^\d+(\.\d{1,2})?$/.test(v))throw Error('Informe valores no formato 50,00.');
+  let v=String(s||'').trim().replace(/^R\$\s*/,'').trim();
+  if(/^\d{1,3}(\.\d{3})+,\d{1,2}$/.test(v))v=v.replace(/\./g,'').replace(',','.');
+  else if(/^\d+(?:[,.]\d{1,2})?$/.test(v))v=v.replace(',','.');
+  else throw Error('Valor ambíguo. Use 50,00 ou 50.00; para milhares, 1.000,00.');
   const n=Math.round(Number(v)*100);if(!Number.isSafeInteger(n)||n<1)throw Error('Valor inválido.');return n;
  }
  function readFile(file){return new Promise((resolve,reject)=>{
@@ -132,7 +156,7 @@
  $('receiptForm').onsubmit=async e=>{e.preventDefault();const btn=$('sendReceipt');btn.disabled=true;try{
   if(!document.querySelectorAll('.allocation').length)throw Error('Marque pelo menos uma categoria.');
   const amountCents=cents($('amount').value),allocations=[...document.querySelectorAll('.allocation')].map(el=>({
-   category:el.querySelector('.cat').value,amountCents:cents(el.querySelector('.part').value),competence:el.querySelector('.month').value,eventName:el.querySelector('.event').value.trim()
+   category:el.querySelector('.cat').value,amountCents:cents(el.querySelector('.part').value),competence:el.querySelector('.month').value,eventName:el.querySelector('.event').value.trim(),loanId:el.querySelector('.loan').value||null
   }));
   if(allocations.reduce((sum,a)=>sum+a.amountCents,0)!==amountCents)throw Error('A soma dos itens deve ser igual ao valor real do depósito.');
   const receiptFile=correctingId?{}:await prepareFile($('receiptFile').files[0]);
@@ -211,4 +235,4 @@
   $('profileName').textContent=data.member.name;$('profileCpf').textContent=data.member.cpfLast4;$('profilePhone').textContent=data.member.phone;$('profileAddress').textContent=data.member.address;
   payments();events();
  }
- load().catch(()=>{});})();
+ if(!resetToken)load().catch(()=>{});})();
