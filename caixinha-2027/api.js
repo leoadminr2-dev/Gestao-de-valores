@@ -121,7 +121,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
   async function route(req,res,url) {
     const p=url.pathname;
     if(p==='/api/2027/ready'&&req.method==='GET'){
-      try{const q=await database().query("SELECT current_database() AS db, count(*)::int AS tables FROM information_schema.tables WHERE table_schema='cx27' AND table_name IN ('members','sessions','receipts','ledger','events','event_numbers','member_simulations','admin_push_devices','admin_push_queue','monthly_obligations','loans','loan_interest_due','audit_log','password_resets')"); if(q.rows[0].db!=='caixinha_2027'||q.rows[0].tables!==14)throw fail('Banco 2027 incompleto.',503);respond(res,200,{ready:true,registrationOpen:process.env.CAIXINHA27_REGISTRATION_OPEN==='true'});}
+      try{const q=await database().query("SELECT current_database() AS db, count(*)::int AS tables FROM information_schema.tables WHERE table_schema='cx27' AND table_name IN ('members','sessions','receipts','ledger','events','event_numbers','member_simulations','admin_push_devices','admin_push_queue','monthly_obligations','loans','loan_interest_due','audit_log','password_resets','associate_roster')"); if(q.rows[0].db!=='caixinha_2027'||q.rows[0].tables!==15)throw fail('Banco 2027 incompleto.',503);respond(res,200,{ready:true,registrationOpen:process.env.CAIXINHA27_REGISTRATION_OPEN==='true'});}
       catch{respond(res,503,{ready:false});}
       return;
     }
@@ -234,6 +234,22 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       }
       if(p==='/api/2027/admin/audit'&&req.method==='GET'){
         const q=await database().query('SELECT entity,entity_id,action,actor,details,created_at FROM cx27.audit_log ORDER BY id DESC LIMIT 200');respond(res,200,{entries:q.rows});return;
+      }
+      if(p==='/api/2027/admin/roster'&&req.method==='GET'){
+        const q=await database().query('SELECT id,full_name,quota_count,member_id FROM cx27.associate_roster ORDER BY full_name');respond(res,200,{entries:q.rows});return;
+      }
+      if(p==='/api/2027/admin/roster/link'&&req.method==='POST'){
+        const b=await bodyJson(req);if(!ID_RE.test(String(b.rosterId||''))||!ID_RE.test(String(b.memberId||''))||b.identityConfirmed!==true)throw fail('Confirme a identidade do associado antes de vincular.');
+        await fin.transaction(database(),async db=>{
+          const member=await fin.memberLock(db,b.memberId);
+          if(member.status!=='active')throw fail('O cadastro precisa estar ativo.',409);
+          const r=(await db.query('SELECT id,member_id,quota_count FROM cx27.associate_roster WHERE id=$1 FOR UPDATE',[b.rosterId])).rows[0];
+          if(!r||r.member_id&&r.member_id!==b.memberId)throw fail('Pré-cadastro inexistente ou já vinculado.',409);
+          if(!r.member_id){
+            await db.query('UPDATE cx27.associate_roster SET member_id=$2,linked_at=now(),linked_by=$3 WHERE id=$1',[b.rosterId,b.memberId,email]);
+            await fin.audit(db,'associate_roster',b.rosterId,'link',email,{memberId:b.memberId,quotaCount:r.quota_count});
+          }
+        });respond(res,200,{success:true});return;
       }
       if(p==='/api/2027/admin/dashboard'&&req.method==='GET'){
         push.kick();
