@@ -13,7 +13,12 @@ const attempts = new Map();
 
 function fail(message, status=400) { return Object.assign(new Error(message), { status }); }
 function database() {
-  const url = process.env.PORTAL_DATABASE_URL;
+  const url = process.env.CAIXINHA27_DATABASE_URL;
+  if (url) {
+    let name;
+    try { name = decodeURIComponent(new URL(url).pathname.slice(1)); } catch { throw fail('Conexão 2027 inválida.',503); }
+    if (name !== 'caixinha_2027') throw fail('Conexão 2027 precisa usar o banco exclusivo.',503);
+  }
   const pepper = process.env.ASSOCIATE27_PEPPER;
   if (!url || !pepper || pepper.length<32) throw fail('A Central 2027 ainda não foi configurada no servidor.',503);
   if (!pool) pool = new Pool({connectionString:url,max:3,connectionTimeoutMillis:7000,idleTimeoutMillis:15000});
@@ -105,7 +110,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
   async function route(req,res,url) {
     const p=url.pathname;
     if(p==='/api/2027/ready'&&req.method==='GET'){
-      try{await database().query('SELECT 1 FROM cx27.members LIMIT 1');respond(res,200,{ready:true});}
+      try{const q=await database().query("SELECT current_database() AS db, count(*)::int AS tables FROM information_schema.tables WHERE table_schema='cx27' AND table_name IN ('members','sessions','receipts','ledger','events','event_numbers')"); if(q.rows[0].db!=='caixinha_2027'||q.rows[0].tables!==6)throw fail('Banco 2027 incompleto.',503);respond(res,200,{ready:true});}
       catch{respond(res,503,{ready:false});}
       return;
     }
