@@ -147,3 +147,46 @@ test('new and resubmitted receipts queue alerts to both registered devices in a 
   await db.query("UPDATE cx27.receipts SET status='pending' WHERE id=$1",[id]);assert.equal(await count(),4);
  }finally{if(db){try{await db.query('ROLLBACK');}finally{db.release();}}await pool.end();}
 });
+
+test('valores monetários aceitam separador decimal sem multiplicar por cem',()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const src=fs.readFileSync(path.join(__dirname,'../caixinha-2027/associado.js'),'utf8');
+ const fn=src.slice(src.indexOf(' function cents(s){'),src.indexOf(' function readFile(file)'));
+ const parse=vm.runInNewContext('('+fn.trim()+')');
+ for(const [value,expected] of [['50,00',5000],['50.00',5000],['50',5000],['1.000,00',100000]])assert.equal(parse(value),expected);
+ for(const value of ['1.000','50.000','5.00.0','-50','0'])assert.throws(()=>parse(value));
+});
+test('referência bancária normalizada e vínculo de empréstimo preservados',()=>{
+ const fin=require('../caixinha-2027/finance');assert.equal(fin.bankReference(' abc 123 '),'ABC123');assert.throws(()=>fin.bankReference('x'));
+ const id='00000000-0000-4000-8000-000000000001';
+ const x=parseReceipt({paidOn:'2027-02-01',amountCents:100,allocations:[{category:'Pagamento de empréstimo',amountCents:100,competence:'2027-02',loanId:id}]},false,'2027-02-01');
+ assert.equal(x.allocations[0].loanId,id);assert.throws(()=>parseReceipt({paidOn:'2027-02-01',amountCents:100,allocations:[null]},false,'2027-02-01'));
+});
+test('financeiro real limita pagamentos e empréstimos por associado, com reversão de dados de teste',{skip:!process.env.CAIXINHA27_DATABASE_URL},async()=>{
+ const {Pool}=require('pg'),{randomBytes}=require('node:crypto'),fin=require('../caixinha-2027/finance');
+ const pool=new Pool({connectionString:process.env.CAIXINHA27_DATABASE_URL,connectionTimeoutMillis:15000});
+ let db;
+ try{db=await pool.connect();await db.query('BEGIN');const h=()=>randomBytes(32).toString('hex');
+ const m=(await db.query("INSERT INTO cx27.members(full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash,status) VALUES('TESTE FINANCEIRO',$1,'0000','00000000000','ENDERECO SINTETICO',$2,$3,'active') RETURNING id",[h(),h().slice(0,32),h()+h()])).rows[0].id;
+ await db.query("INSERT INTO cx27.monthly_obligations(member_id,competence,category,amount_cents,due_on,updated_by) VALUES($1,'2027-02','Mensalidade',5000,'2027-02-10','teste')",[m]);
+ const loan=(await db.query("INSERT INTO cx27.loans(member_id,issued_on,principal_cents,monthly_rate_bps,due_on,bank_reference,notes,created_by) VALUES($1,'2027-01-01',100000,2000,'2027-09-01',$2,'teste sintetico','teste') RETURNING id",[m,h()])).rows[0].id;
+ await db.query("INSERT INTO cx27.loan_interest_due(loan_id,competence,amount_cents,updated_by) VALUES($1,'2027-02',20000,'teste')",[loan]);
+ const r={member_id:m,paid_on:'2027-02-10',allocations:[{category:'Mensalidade',competence:'2027-02',amountCents:5000},{category:'Pagamento de empréstimo',competence:'2027-02',amountCents:12500,loanId:loan},{category:'Juros de empréstimo',competence:'2027-02',amountCents:20000,loanId:loan}]};
+ await fin.validateApproval(db,r);
+ await assert.rejects(fin.validateApproval(db,{...r,allocations:[{...r.allocations[0],amountCents:5001}]}),/supera/);
+ await assert.rejects(fin.validateApproval(db,{...r,allocations:[{...r.allocations[1],amountCents:100001}]}),/supera/);
+ await assert.rejects(fin.validateApproval(db,{...r,allocations:[{...r.allocations[2],amountCents:20001}]}),/Juros/);
+ await assert.rejects(fin.validateApproval(db,{...r,allocations:[{...r.allocations[1],loanId:null}]}),/empréstimo/);
+ const fileHash=h(),ref=h();const receipt=(await db.query("INSERT INTO cx27.receipts(member_id,paid_on,amount_cents,allocations,mime,filename,file_bytes,file_sha256,status,bank_reference) VALUES($1,'2027-02-10',5000,'[]','application/pdf','test.pdf',$2,$3,'approved',$4) RETURNING id",[m,Buffer.from('%PDF-TESTE'),fileHash,ref])).rows[0].id;
+ await db.query("INSERT INTO cx27.ledger(member_id,receipt_id,line_index,category,amount_cents,competence,approved_by) VALUES($1,$2,0,'Mensalidade',5000,'2027-02','teste')",[m,receipt]);
+ await assert.rejects(fin.validateApproval(db,{...r,allocations:[r.allocations[0]]}),/supera/);
+ await db.query('SAVEPOINT duplicate_file');
+ await assert.rejects(db.query("INSERT INTO cx27.receipts(member_id,paid_on,amount_cents,allocations,mime,filename,file_bytes,file_sha256) VALUES($1,'2027-02-10',9999,'[]','application/pdf','test.pdf',$2,$3)",[m,Buffer.from('%PDF-TESTE'),fileHash]),{code:'23505'});
+ await db.query('ROLLBACK TO SAVEPOINT duplicate_file');
+ await db.query('SAVEPOINT duplicate_bank');
+ await assert.rejects(db.query("INSERT INTO cx27.receipts(member_id,paid_on,amount_cents,allocations,mime,filename,file_bytes,file_sha256,status,bank_reference) VALUES($1,'2027-02-10',9999,'[]','application/pdf','test.pdf',$2,$3,'approved',$4)",[m,Buffer.from('%PDF-TESTE'),h(),ref]),{code:'23505'});
+ await db.query('ROLLBACK TO SAVEPOINT duplicate_bank');
+ await fin.audit(db,'member',m,'test','teste');
+ const state=await fin.getFinance(db,m);assert.equal(Number(state.obligations[0].paid_cents),5000);assert.equal(Number(state.loans[0].principal_cents),100000);
+ }finally{if(db){try{await db.query('ROLLBACK');}finally{db.release();}}await pool.end();}
+});
