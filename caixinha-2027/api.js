@@ -169,8 +169,9 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       const a=await admin(req,res);if(!a)return;
       const email=String(a.email||'').trim().toLowerCase();
       if(p==='/api/2027/admin/push'&&req.method==='GET'){
-        const q=await database().query('SELECT count(*)::int AS devices FROM cx27.admin_push_devices WHERE admin_email=$1',[email]);
-        respond(res,200,{publicKey:vapid().publicKey,devices:q.rows[0].devices});return;
+        const admins=String(process.env.ALLOWED_EMAILS||'').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
+        const q=await database().query('SELECT count(*) FILTER(WHERE admin_email=$1)::int AS devices,count(DISTINCT admin_email)::int AS covered FROM cx27.admin_push_devices WHERE admin_email=ANY($2::text[])',[email,admins]);
+        respond(res,200,{publicKey:vapid().publicKey,devices:q.rows[0].devices,covered:q.rows[0].covered,required:admins.length});return;
       }
       if(p==='/api/2027/admin/push/subscribe'&&req.method==='POST'){
         const b=await bodyJson(req),s=validatedSubscription(b.subscription),db=database();
@@ -193,13 +194,14 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       }
       if(p==='/api/2027/admin/dashboard'&&req.method==='GET'){
         push.kick();
-        const db=database(),[members,receipts,events,numbers]=await Promise.all([
+        const db=database(),[members,receipts,events,numbers,pending]=await Promise.all([
           db.query('SELECT id,full_name,cpf_last4,phone,address,status,created_at,approved_at FROM cx27.members ORDER BY created_at DESC LIMIT 500'),
-          db.query('SELECT r.id,r.member_id,m.full_name,r.paid_on,r.amount_cents,r.allocations,r.status,r.notes,r.review_notes,r.submitted_at,r.reviewed_by FROM cx27.receipts r JOIN cx27.members m ON m.id=r.member_id ORDER BY r.submitted_at DESC LIMIT 600'),
+          db.query('SELECT r.id,r.member_id,m.full_name,r.paid_on,r.amount_cents,r.allocations,r.status,r.notes,r.review_notes,r.submitted_at,r.reviewed_by FROM cx27.receipts r JOIN cx27.members m ON m.id=r.member_id ORDER BY (r.status=\'pending\') DESC,r.submitted_at DESC LIMIT 600'),
           db.query('SELECT * FROM cx27.events ORDER BY created_at DESC LIMIT 80'),
-          db.query('SELECT n.event_id,n.number,n.member_id,m.full_name FROM cx27.event_numbers n JOIN cx27.members m ON m.id=n.member_id ORDER BY n.event_id,n.number LIMIT 10000')
+          db.query('SELECT n.event_id,n.number,n.member_id,m.full_name FROM cx27.event_numbers n JOIN cx27.members m ON m.id=n.member_id ORDER BY n.event_id,n.number LIMIT 10000'),
+          db.query("SELECT count(*)::int AS total FROM cx27.receipts WHERE status='pending'")
         ]);
-        respond(res,200,{members:members.rows,receipts:receipts.rows,events:events.rows,numbers:numbers.rows});return;
+        respond(res,200,{members:members.rows,receipts:receipts.rows,events:events.rows,numbers:numbers.rows,pendingCount:pending.rows[0].total});return;
       }
       if(p==='/api/2027/admin/member'&&req.method==='POST'){
         const b=await bodyJson(req);
