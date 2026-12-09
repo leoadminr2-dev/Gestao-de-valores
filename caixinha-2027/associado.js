@@ -11,7 +11,9 @@
   const d=await r.json().catch(()=>({error:'Falha na conexão'}));if(!r.ok)throw Error(d.error||'Operação não concluída.');return d;
  }
  function authMode(mode){$('loginForm').hidden=mode!=='login';$('registerForm').hidden=mode!=='register';$('showLogin').classList.toggle('selected',mode==='login');$('showRegister').classList.toggle('selected',mode==='register');}
- $('showLogin').onclick=()=>authMode('login');$('showRegister').onclick=()=>authMode('register');
+ $('showLogin').onclick=()=>authMode('login');$('showRegister').disabled=true;
+ $('showRegister').onclick=()=>authMode('register');
+ api('ready').then(r=>{if(r.ready&&r.registrationOpen){$('showRegister').disabled=false;}else{$('showRegister').textContent='Cadastros em breve';}}).catch(()=>{$('showRegister').textContent='Cadastros em breve';});
  $('registerForm').onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;try{
   await api('register','POST',{fullName:$('fullName').value,cpf:$('cpf').value,phone:$('phone').value,address:$('address').value,password:$('password').value});
   $('registerForm').reset();authMode('login');tell('Cadastro recebido! Aguarde a aprovação dos responsáveis antes de entrar.');
