@@ -41,3 +41,15 @@ Nova área do associado **isolada do exercício de 2026**. Não altera a base, o
 - Caso um evento de 2027 exija sorteio, publicação e regras devem ser conferidas quanto à legislação aplicável antes da abertura.
 - A integração dos registros existentes na página Wix 2026 não é automática: manter o site atual intacto. Eventos **novos** em 2027 já usam cadastro e números comuns à área do associado.
 - **Não publicar no domínio atual sem verificação de ambiente, banco, migrations, testes e autorização de segurança.** O branch não é um deploy.
+
+## Gestão financeira — atualização de dezembro de 2026
+
+- Aplicar também push-schema.sql e finance-schema.sql ao banco exclusivo de 2027. As migrações são aditivas.
+- Mensalidades e encargos são configurados por associado, quantidade de cotas, período e vencimento pelos administradores; nenhuma obrigação é criada a partir da simulação.
+- Empréstimos só registram desembolsos confirmados. Juros mensais são cadastrados e conferidos conforme contrato; a taxa indicada não autoriza cálculo, cobrança ou concessão automática.
+- Aprovação exige referência única do crédito bancário. Principal, juros e contribuições não podem superar a obrigação ou o saldo registrado.
+- O relatório de entradas menos concessões não é saldo bancário: despesas, saldo inicial, conciliação, distribuição e encerramento definitivo ainda exigem regras oficiais.
+- Recuperação de senha: link de 30 minutos, uso único, entregue privadamente pelo responsável após conferir a identidade.
+- Alertas de comprovantes são reenviados diariamente quando o servidor está ativo. No plano gratuito, suspensão do servidor pode atrasar alertas.
+- A impressão do extrato e do painel permite salvar PDF pelo navegador. Não inclui simulados no relatório oficial.
+- Não abrir cadastros públicos antes de confirmar regulamento, entrega dos alertas e testes reais em dois dispositivos.
