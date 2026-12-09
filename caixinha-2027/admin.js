@@ -3,7 +3,7 @@
  const $=id=>document.getElementById(id);
  const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const brl=n=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(Number(n||0)/100);
- let state=null,pushReg=null,pushSettings=null;
+ let state=null,pushReg=null,pushSettings=null,finance=null;
  const canPush=()=>window.isSecureContext&&'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
  function tell(t,bad=false){$('message').className='note'+(bad?' bad':'');$('message').textContent=t;}
  async function api(path,method='GET',body){
@@ -51,11 +51,11 @@
    $('pendingBadge').textContent=Number(state.pendingCount??rs.filter(x=>x.status==='pending').length)+' pendente(s)';
    $('members').innerHTML=ms.length?ms.map(m=>'<tr><td><strong>'+esc(m.full_name)+'</strong><br><small>CPF ***.***.'+esc(m.cpf_last4)+'</small></td><td>'+esc(m.phone)+'<br><small>'+esc(m.address)+'</small></td><td>'+esc(m.status==='pending'?'Aguardando':m.status==='active'?'Ativo':'Bloqueado')+'<br><small>'+esc(new Date(m.created_at).toLocaleDateString('pt-BR'))+'</small></td><td><div class="actions">'+
     (m.status!=='active'?'<button data-member="'+esc(m.id)+'" data-status="active">Aprovar</button>':'')+
-    (m.status!=='blocked'?'<button class="danger" data-member="'+esc(m.id)+'" data-status="blocked">Bloquear</button>':'')+
+    (m.status!=='blocked'?'<button class="danger" data-member="'+esc(m.id)+'" data-status="blocked">Bloquear</button>':'')+(m.status==='active'?'<button type="button" class="secondary" data-reset-member="'+esc(m.id)+'">Recuperar senha</button>':'')+
    '</div></td></tr>').join(''):'<tr><td colspan="4">Ainda não há associados cadastrados.</td></tr>';
-   $('receipts').innerHTML=rs.length?rs.map(r=>'<tr><td><strong>'+esc(r.full_name)+'</strong><br><small>'+esc(new Date(r.submitted_at).toLocaleString('pt-BR'))+'</small></td><td>'+brl(r.amount_cents)+'<br><small>'+esc(String(r.paid_on).slice(0,10))+'</small></td><td>'+esc((r.allocations||[]).map(a=>a.category+': '+brl(a.amountCents)+(a.competence?' ('+a.competence+')':'')+(a.eventName?' • '+a.eventName:'')).join(' / '))+'</td>'+
+   $('receipts').innerHTML=rs.length?rs.map(r=>'<tr><td><strong>'+esc(r.full_name)+'</strong><br><small>'+esc(new Date(r.submitted_at).toLocaleString('pt-BR'))+'</small></td><td>'+brl(r.amount_cents)+'<br><small>'+esc(String(r.paid_on).slice(0,10))+'</small></td><td>'+esc((r.allocations||[]).map(a=>a.category+': '+brl(a.amountCents)+(a.competence?' ('+a.competence+')':'')+(a.eventName?' • '+a.eventName:'')+(a.loanId?' • empréstimo '+a.loanId.slice(0,8):'')).join(' / '))+'</td>'+
    '<td><a class="link" target="_blank" rel="noreferrer" href="/api/2027/admin/receipt-file?id='+encodeURIComponent(r.id)+'">Ver comprovante</a></td><td>'+
-   (r.status==='pending'?'<div><input data-note="'+esc(r.id)+'" placeholder="Justificativa obrigatória" maxlength="500" aria-label="Observação da conferência"><div class="actions" style="margin-top:7px"><button data-receipt="'+esc(r.id)+'" data-decision="approved">Aprovar</button><button class="danger" data-receipt="'+esc(r.id)+'" data-decision="rejected">Corrigir</button></div></div>':'<span class="status '+esc(r.status)+'">'+(r.status==='approved'?'Aprovado':'Correção solicitada')+'</span><br><small>'+esc(r.review_notes||'')+'</small><br><small>Conferido por: '+esc(r.reviewed_by||'—')+'</small>')+
+   (r.status==='pending'?'<div><input data-note="'+esc(r.id)+'" placeholder="Justificativa obrigatória" maxlength="500" aria-label="Observação da conferência"><input data-bank="'+esc(r.id)+'" placeholder="ID da transação no extrato (para aprovar)" maxlength="100" aria-label="Identificador bancário"><div class="actions" style="margin-top:7px"><button data-receipt="'+esc(r.id)+'" data-decision="approved">Aprovar</button><button class="danger" data-receipt="'+esc(r.id)+'" data-decision="rejected">Corrigir</button></div></div>':'<span class="status '+esc(r.status)+'">'+(r.status==='approved'?'Aprovado':'Correção solicitada')+'</span><br><small>'+esc(r.review_notes||'')+'</small><br><small>Conferido por: '+esc(r.reviewed_by||'—')+'</small>')+
    '</td></tr>').join(''):'<tr><td colspan="5">Nenhum comprovante recebido.</td></tr>';
    $('events').innerHTML=es.length?es.map(e=>{
      const picked=ns.filter(n=>n.event_id===e.id);
@@ -63,25 +63,62 @@
      '<td><details><summary>Ver pessoas e números</summary><div style="max-height:220px;overflow:auto">'+(picked.length?picked.map(n=>esc(n.full_name)+' — '+String(n.number).padStart(3,'0')).join('<br>'):'Nenhum número ainda')+'</div></details></td>'+
      '<td><button data-event="'+esc(e.id)+'" data-eventstatus="'+(e.status==='open'?'closed':'open')+'" class="secondary">'+(e.status==='open'?'Fechar':'Reabrir')+'</button></td></tr>';
    }).join(''):'<tr><td colspan="5">Nenhum evento cadastrado.</td></tr>';
+   refreshFinance().catch(e=>{$('financeTotals').textContent='Falha no painel financeiro: '+e.message;});
    tell('Painel atualizado. Cadastros pendentes: '+ms.filter(x=>x.status==='pending').length+' • Comprovantes aguardando: '+Number(state.pendingCount??rs.filter(x=>x.status==='pending').length));
   }catch(e){$('content').hidden=true;tell(e.message+' Acesse a Gestão de Valores com sua conta autorizada antes de voltar.',true);}
  }
+ const months=Array.from({length:12},(_,i)=>'2027-'+String(i+1).padStart(2,'0'));
+ const options=months.map(m=>'<option value="'+m+'">'+m+'</option>').join('');
+ $('financePeriod').innerHTML='<option value="">Exercício completo</option>'+options;
+ $('obStart').innerHTML=$('obEnd').innerHTML=months.slice(0,11).map((m,i)=>'<option value="'+(i+1)+'">'+m+'</option>').join('');$('obEnd').value='11';
+ function parseMoney(raw,zero=false){let v=String(raw||'').trim().replace(/^R\$\s*/,'').trim();if(/^\d{1,3}(\.\d{3})+,\d{1,2}$/.test(v))v=v.replace(/\./g,'').replace(',','.');else if(/^\d+(?:[,.]\d{1,2})?$/.test(v))v=v.replace(',','.');else throw Error('Use 50,00 ou 50.00; para milhares, 1.000,00.');const n=Math.round(Number(v)*100);if(!Number.isSafeInteger(n)||n<(zero?0:1)||n>20000000)throw Error('Valor fora do limite.');return n;}
+ const sum=(rows,key)=>rows.reduce((n,x)=>n+Number(x[key]||0),0);
+ const name=id=>(state?.members||[]).find(m=>m.id===id)?.full_name||id.slice(0,8);
+ function table(head,rows){return '<div class="scroller"><table><thead><tr>'+head.map(v=>'<th>'+esc(v)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';}
+ function cards(items){return items.map(([label,value])=>'<div class="finance-stat">'+esc(label)+'<strong>'+esc(value)+'</strong></div>').join('');}
+ function fillSelect(id,rows){const el=$(id),previous=el.value;el.innerHTML='<option value="">Selecione</option>'+rows.map(([id,label])=>'<option value="'+esc(id)+'">'+esc(label)+'</option>').join('');if(rows.some(r=>r[0]===previous))el.value=previous;}
+ function period(){
+  if(!finance)return;const m=$('financePeriod').value,rows=m?finance.months.filter(x=>x.month===m):finance.categories,loans=m?finance.loans.filter(x=>x.issued_on.startsWith(m)):finance.loans;
+  const received=sum(rows,'total'),issued=sum(loans,'principal_cents');$('financePeriodTotals').innerHTML=cards([['Entradas conferidas',brl(received)],['Empréstimos concedidos',brl(issued)],['Entradas menos concessões',brl(received-issued)]]);
+  const by=new Map();for(const r of rows)by.set(r.category,(by.get(r.category)||0)+Number(r.total));$('financeBreakdown').innerHTML=table(['Categoria','Entradas'],['Mensalidade','Juros de mensalidade','Rifa','Evento','Pagamento de empréstimo','Juros de empréstimo','Outros'].map(k=>[k,brl(by.get(k)||0)]));
+ }
+ async function refreshFinance(){
+  finance=await api('finance');const f=finance;
+  $('financeTotals').innerHTML=cards([['Recebimentos reais',brl(f.totals.received)],['Principal concedido',brl(f.totals.issued)],['Principal em aberto',brl(sum(f.loans,'principal_cents')-sum(f.loans,'principal_paid'))],['Juros registrados em aberto',brl(sum(f.interest,'amount_cents')-sum(f.interest,'paid_cents'))],['Obrigações em aberto',brl(sum(f.obligations,'amount_cents')-sum(f.obligations,'paid_cents'))],['Comprovantes pendentes',String(f.totals.pending)+' • '+brl(f.totals.pending_cents)]]);
+  const members=(state.members||[]).filter(m=>m.status==='active').map(m=>[m.id,m.full_name]);fillSelect('obMember',members);fillSelect('loanMember',members);
+  fillSelect('interestLoan',f.loans.map(l=>[l.id,name(l.member_id)+' • '+l.issued_on+' • '+brl(l.principal_cents)]));
+  $('obligationList').innerHTML='<h3>Obrigações configuradas</h3>'+table(['Associado','Mês','Tipo','Cotas','Vencimento','Devido','Pago','Em aberto'],f.obligations.map(o=>[name(o.member_id),o.competence,o.category,o.quota_count,o.due_on,brl(o.amount_cents),brl(o.paid_cents),brl(Number(o.amount_cents)-Number(o.paid_cents))]));
+  $('loanList').innerHTML='<h3>Empréstimos registrados</h3>'+table(['Associado','Concessão','Vencimento','Principal','Pago','Saldo','Taxa mensal'],f.loans.map(l=>[name(l.member_id),l.issued_on,l.due_on,brl(l.principal_cents),brl(l.principal_paid),brl(Number(l.principal_cents)-Number(l.principal_paid)),(Number(l.monthly_rate_bps)/100).toFixed(2)+'%']));
+  $('interestList').innerHTML=table(['Empréstimo','Mês','Juros devidos','Pagos','Em aberto'],f.interest.map(i=>{const l=f.loans.find(l=>l.id===i.loan_id);return [l?name(l.member_id)+' • '+l.issued_on:i.loan_id.slice(0,8),i.competence,brl(i.amount_cents),brl(i.paid_cents),brl(Number(i.amount_cents)-Number(i.paid_cents))];}));
+  period();
+ }
+ $('financePeriod').onchange=period;$('financePrint').onclick=()=>window.print();
+ function bindForm(id,fn){$(id).onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;try{await fn();await refreshFinance();tell('Registro financeiro atualizado.');}catch(err){tell(err.message,true);}finally{btn.disabled=false;}};}
+ bindForm('obligationForm',async()=>{const q=Number($('obQuotas').value),start=Number($('obStart').value),end=Number($('obEnd').value),day=Number($('obDay').value),monthly=parseMoney($('obValue').value,true),interest=parseMoney($('obInterest').value,true);if(end<start)throw Error('Período inválido.');const items=[];for(let i=start;i<=end;i++){const competence=months[i-1],dueOn=competence+'-'+String(Math.min(day,new Date(2027,i,0).getDate())).padStart(2,'0');items.push({competence,category:'Mensalidade',amountCents:monthly*q,dueOn},{competence,category:'Juros de mensalidade',amountCents:interest*q,dueOn});}if(!window.confirm('Confirmar os valores oficiais de '+items.length+' obrigações? Competências existentes serão atualizadas sem apagar pagamentos.'))return;await api('obligations','POST',{memberId:$('obMember').value,quotaCount:q,items});});
+ bindForm('loanForm',async()=>{if(!window.confirm('Confirma que o desembolso já ocorreu, foi autorizado e está no extrato bancário?'))return;await api('loan','POST',{memberId:$('loanMember').value,issuedOn:$('loanIssued').value,dueOn:$('loanDue').value,principalCents:parseMoney($('loanPrincipal').value),monthlyRateBps:parseMoney($('loanRate').value,true),bankReference:$('loanBank').value,notes:$('loanNotes').value});$('loanForm').reset();});
+ bindForm('interestForm',async()=>{if(!window.confirm('Confirma os juros devidos conforme o contrato e o cálculo conferido?'))return;await api('loan-interest','POST',{loanId:$('interestLoan').value,competence:$('interestMonth').value,amountCents:parseMoney($('interestAmount').value,true)});});
+ $('auditRefresh').onclick=async()=>{try{const x=await api('audit');$('auditRows').innerHTML=table(['Data','Registro','Ação','Responsável','Identificador'],x.entries.map(a=>[new Date(a.created_at).toLocaleString('pt-BR'),a.entity,a.action,a.actor,a.entity_id]));}catch(e){tell(e.message,true);}};
  $('refresh').onclick=refresh;
  $('eventForm').onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;
   try{await api('event','POST',{title:$('eventTitle').value,eventDate:$('eventDate').value,totalNumbers:Number($('eventTotal').value),description:$('eventDescription').value});$('eventForm').reset();await refresh();tell('Evento criado com sucesso.');}
   catch(err){tell(err.message,true);}finally{btn.disabled=false;}
  };
  document.addEventListener('click',async e=>{
-  const b=e.target.closest('[data-member],[data-receipt],[data-event]');if(!b)return;
+  const b=e.target.closest('[data-member],[data-receipt],[data-event],[data-reset-member]');if(!b)return;
   b.disabled=true;try{
-   if(b.dataset.member){
+   if(b.dataset.resetMember){
+    if(!window.confirm('Você verificou a identidade deste associado por contato conhecido?'))return;
+    const x=await api('password-reset','POST',{memberId:b.dataset.resetMember,identityConfirmed:true});window.prompt('Link privado, válido por 30 minutos e de uso único. Copie e entregue somente ao associado verificado:',x.url);return;
+   }else if(b.dataset.member){
     const status=b.dataset.status;if(!window.confirm(status==='active'?'Confirma a identidade deste associado e aprova o acesso?':'Deseja bloquear o acesso?'))return;
     await api('member','POST',{memberId:b.dataset.member,status});
    }else if(b.dataset.receipt){
     const decision=b.dataset.decision,notes=document.querySelector('[data-note="'+b.dataset.receipt+'"]')?.value.trim()||'';
     if(notes.length<8)throw Error('Descreva a conferência com pelo menos 8 caracteres.');
     if(decision==='approved'&&!window.confirm('Você confirmou este crédito no extrato bancário? A aprovação vai lançar os valores nas finalidades indicadas.'))return;
-    await api('review','POST',{receiptId:b.dataset.receipt,decision,notes});
+    const bankReference=document.querySelector('[data-bank="'+b.dataset.receipt+'"]')?.value.trim()||'';
+    if(decision==='approved'&&!bankReference)throw Error('Informe o identificador da transação no extrato bancário.');
+    await api('review','POST',{receiptId:b.dataset.receipt,decision,notes,bankReference});
    }else if(b.dataset.event){await api('event-status','POST',{eventId:b.dataset.event,status:b.dataset.eventstatus});}
    await refresh();
   }catch(err){tell(err.message,true);}finally{b.disabled=false;}
