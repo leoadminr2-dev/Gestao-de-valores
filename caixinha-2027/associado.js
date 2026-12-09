@@ -10,7 +10,6 @@
  {id:'emprestimo',title:'Empréstimo / devolução',cats:['Pagamento de empréstimo'],sim:['loanPrincipal'],description:'Devolução do principal do empréstimo. A concessão de um empréstimo não é um pagamento e depende da administração.'},
  {id:'juros-emprestimo',title:'Juros do empréstimo',cats:['Juros de empréstimo'],sim:['loanInterest'],description:'Pagamentos de juros do empréstimo, separados do principal.'}
  ];
- const cats=groups.flatMap(g=>g.cats).concat('Outros');
  const groupFor=cat=>groups.find(g=>g.cats.includes(cat));
  let activeCategory='';
  let data=null, selected=new Map(), correctingId='';
@@ -56,7 +55,7 @@
   syncChoices();
  }
  function allocRow(g,initial={}){
-  if(allocations().length>=20){tell('Limite de 20 itens por comprovante.',true);return;}
+  if(allocations().length>=20){tell('Limite de 20 itens por comprovante.',true);syncChoices();return;}
   const root=document.createElement('div');root.className='item allocation';root.dataset.group=g.id;
   root.innerHTML='<div class="flex"><h3>'+esc(g.title)+'</h3><button type="button" class="secondary remove">Remover item</button></div><div class="grid2"><div class="typeField"><label>Tipo de pagamento</label><select class="cat">'+g.cats.map(cat=>'<option>'+esc(cat)+'</option>').join('')+'</select></div><div><label>Valor pago (R$)</label><input class="part" inputmode="decimal" placeholder="50,00" required></div></div><div class="grid2"><div class="monthField"><label>Mês de referência</label><input class="month" type="month" min="2027-01" max="2027-12"></div><div class="eventField"><label>Nome da rifa ou evento</label><input class="event" maxlength="90"></div></div><div class="actions"><button type="button" class="secondary more">+ Outro item desta categoria</button></div>';
   const cat=root.querySelector('.cat'),part=root.querySelector('.part'),month=root.querySelector('.month'),event=root.querySelector('.event');
@@ -77,7 +76,7 @@
  $('ledgerFilter').onchange=renderLedger;
  function renderCategories(){
   const entries=(data?.receipts||[]).flatMap(r=>(r.allocations||[]).map(a=>({...a,status:r.status,paidOn:r.paid_on})));
-  const sums=(g,status)=>entries.filter(a=>g.cats.includes(a.category)&&a.status===status).reduce((n,a)=>n+Number(a.amountCents||0),0);
+  const sums=(g,status)=>(data?.categoryTotals||[]).filter(a=>g.cats.includes(a.category)&&a.status===status).reduce((n,a)=>n+Number(a.total||0),0);
   const scenario=data?.simulation;
   const simValue=(g,r)=>g.sim.reduce((n,k)=>n+Number(r[k]||0),0);
   $('categoryCards').innerHTML=groups.map(g=>'<button type="button" class="category-card" data-category="'+g.id+'" aria-pressed="'+(activeCategory===g.id)+'"><strong>'+esc(g.title)+'</strong><small>Conferido</small><span class="value">'+brl(sums(g,'approved'))+'</span><small>'+brl(sums(g,'pending'))+' pendente</small></button>').join('');
