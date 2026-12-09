@@ -7,9 +7,9 @@ function allowedAdmins(){return String(process.env.ALLOWED_EMAILS||'').split(','
 function vapid(){
  const pepper=process.env.ASSOCIATE27_PEPPER;
  if(!pepper||pepper.length<32)throw Object.assign(new Error('Notificações não configuradas.'),{status:503});
- const ec=createECDH('prime256v1');
- for(let i=0;i<10;i++){try{ec.setPrivateKey(createHmac('sha256',pepper).update('cx27:webpush:v1:'+i).digest());break;}catch(e){if(i===9)throw e;}}
- return {subject:'https://gestao-de-valores-particular.onrender.com',publicKey:ec.getPublicKey().toString('base64url'),privateKey:ec.getPrivateKey().toString('base64url')};
+ const ec=createECDH('prime256v1');let privateKey;
+ for(let i=0;i<10;i++){try{privateKey=createHmac('sha256',pepper).update('cx27:webpush:v1:'+i).digest();ec.setPrivateKey(privateKey);break;}catch(e){if(i===9)throw e;}}
+ return {subject:'https://gestao-de-valores-particular.onrender.com',publicKey:ec.getPublicKey().toString('base64url'),privateKey:privateKey.toString('base64url')};
 }
 function validatedSubscription(s){
  if(!s||typeof s.endpoint!=='string'||s.endpoint.length>2048)throw Object.assign(new Error('Inscrição inválida.'),{status:400});
