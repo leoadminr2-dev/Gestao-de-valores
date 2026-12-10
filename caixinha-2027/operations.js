@@ -35,7 +35,7 @@ async function operations(db){
  return {cash,bank,reconciliation:rows,requests,members,opening,income,expense,balance,reserved,available:balance-reserved,result,capital:members.reduce((s,m)=>s+Number(m.capital),0),openingConfirmed:cash.some(x=>x.kind==='opening'),unmatched:rows.filter(r=>r.status!=='Conciliado').length};
 }
 async function addCash(pool,b,actor){
- const kind=String(b.kind),entry=day(b.entryOn),amount=fin.cents(Number(b.amountCents)),description=note(b.description),ref=kind==='opening'?null:fin.bankReference(b.bankReference);
+ const kind=String(b.kind),entry=day(b.entryOn),amount=fin.cents(Number(b.amountCents),kind==='opening'),description=note(b.description),ref=kind==='opening'?null:fin.bankReference(b.bankReference);
  if(!['opening','income','expense'].includes(kind)||kind==='opening'&&entry!=='2027-01-01'||entry>fin.today()||b.confirmed!==true)throw fail('Confirme uma movimentação real; saldo inicial em 01/01/2027.');
  return fin.transaction(pool,async db=>{await lock(db);if(ref){const q=await db.query("SELECT 1 FROM cx27.receipts WHERE bank_reference=$1 UNION ALL SELECT 1 FROM cx27.loans WHERE bank_reference=$1",[ref]);if(q.rowCount)throw fail('Referência já contabilizada.',409);}
  const x=await db.query('INSERT INTO cx27.cash_entries(kind,entry_on,amount_cents,description,bank_reference,actor) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',[kind,entry,amount,description,ref,actor]);await fin.audit(db,'cash',x.rows[0].id,'record',actor,{kind,amount,entry});return {success:true};});
@@ -56,7 +56,7 @@ async function reviewRequest(pool,b,actor){
  if(!fin.ID.test(String(b.id||''))||!['approved','rejected'].includes(b.decision))throw fail('Decisão inválida.');
  const notes=note(b.notes,3,500);
  return fin.transaction(pool,async db=>{await lock(db);const r=(await db.query("SELECT * FROM cx27.loan_requests WHERE id=$1 FOR UPDATE",[b.id])).rows[0];if(!r||r.status!=='pending')throw fail('Solicitação já analisada.',409);
- if(b.decision==='approved'){const o=await operations(db);if(!o.openingConfirmed&&o.bank.length===0)throw fail('Registre e confira o saldo antes de aprovar.',409);if(o.unmatched>0)throw fail('Concilie as movimentações antes de aprovar.',409);if(o.available<Number(r.amount_cents))throw fail('Saldo disponível insuficiente.',409);}
+ if(b.decision==='approved'){const o=await operations(db);if(!o.openingConfirmed)throw fail('Registre e confira o saldo antes de aprovar.',409);if(o.unmatched>0)throw fail('Concilie as movimentações antes de aprovar.',409);if(o.available<Number(r.amount_cents))throw fail('Saldo disponível insuficiente.',409);}
  await db.query('UPDATE cx27.loan_requests SET status=$2,review_notes=$3,reviewed_by=$4,reviewed_at=now() WHERE id=$1',[b.id,b.decision,notes,actor]);await fin.audit(db,'loan_request',b.id,b.decision,actor);return {success:true};});
 }
 module.exports={day,lock,reconcile,splitCents,operations,addCash,importBank,requestLoan,reviewRequest};

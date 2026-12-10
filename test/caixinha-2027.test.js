@@ -245,3 +245,29 @@ test('confirmação isolada de cotas exige autenticação administrativa',async(
 test('conciliação detecta valores divergentes e extrato ausente',()=>{const {reconcile}=require('../caixinha-2027/operations');const a={bank_reference:'PIX123',entry_on:'2027-01-15',direction:'credit',amount_cents:7000};assert.equal(reconcile([a],[a])[0].status,'Conciliado');assert.equal(reconcile([a],[{...a,amount_cents:7100}])[0].status,'Divergente');assert.equal(reconcile([a],[])[0].status,'Sem extrato');assert.equal(reconcile([],[a])[0].status,'Sem registro');assert.equal(reconcile([a,a],[a])[0].status,'Referência duplicada');});
 test('rateio conserva todos os centavos e respeita as cotas',()=>{const {splitCents}=require('../caixinha-2027/operations');const members=[{id:'a',quota_count:1},{id:'b',quota_count:2},{id:'c',quota_count:3}];for(let i=0;i<1000;i++){const rows=splitCents(i,members);assert.equal(rows.reduce((s,m)=>s+m.share,0),i);}assert.deepEqual(splitCents(0,[]),[]);});
 test('operações administrativas exigem autenticação',async()=>{const {createCaixinha27Api}=require('../caixinha-2027/api');let result;const api=createCaixinha27Api({getAccess:async()=>({status:401}),bodyJson:async()=>({}),respond:(_res,status,data)=>{result={status,data};},headers:()=>{}});for(const p of ['operations','cash','bank-import','loan-request']){await api.handle({method:'POST',headers:{},socket:{remoteAddress:'127.0.0.96'}},{},new URL('https://example.invalid/api/2027/admin/'+p));assert.equal(result.status,401);}});
+
+test('homologação SQL integrada de calendário, duplicidade, caixa e conciliação com rollback',{skip:!process.env.CAIXINHA27_DATABASE_URL},async()=>{
+ const {Pool}=require('pg'),{randomBytes}=require('node:crypto'),fin=require('../caixinha-2027/finance'),ops=require('../caixinha-2027/operations');
+ const pool=new Pool({connectionString:process.env.CAIXINHA27_DATABASE_URL,connectionTimeoutMillis:15000});let db;
+ try{
+ db=await pool.connect();await db.query('BEGIN');const h=()=>randomBytes(32).toString('hex');
+ const before=await ops.operations(db);
+ const m=(await db.query("INSERT INTO cx27.members(full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash,status,quota_count) VALUES('TESTE HOMOLOGACAO',$1,'0000','00000000000','ENDERECO SINTETICO',$2,$3,'active',3) RETURNING id",[h(),h().slice(0,32),h()+h()])).rows[0].id;
+ await fin.syncContributions(db,m,3,'teste');
+ let finance=await fin.getFinance(db,m);assert.equal(finance.obligations.length,22);assert.equal(finance.calendarTotals.expected,261000);assert.equal(finance.calendar[0].expected,21000);assert.equal(finance.calendar[0].due,'2027-01-15');
+ const lines=[{category:'Mensalidade',competence:'2027-01',amountCents:15000},{category:'Juros de mensalidade',competence:'2027-01',amountCents:6000},{category:'Juros por atraso',competence:'2027-01',amountCents:2100}];
+ const draft={paidOn:'2027-01-16',allocations:lines};await fin.validateNewReceipt(db,m,draft);
+ const receipt=(await db.query("INSERT INTO cx27.receipts(member_id,paid_on,amount_cents,allocations,mime,filename,file_bytes,file_sha256) VALUES($1,'2027-01-16',23100,$2::jsonb,'application/pdf','synthetic.pdf',$3,$4) RETURNING id",[m,JSON.stringify(lines),Buffer.from('%PDF-TESTE'),h()])).rows[0].id;
+ await assert.rejects(fin.validateNewReceipt(db,m,draft),/aguardando/);
+ await fin.validateApproval(db,{member_id:m,paid_on:'2027-01-16',allocations:lines});
+ const ref=h().toUpperCase();await db.query("UPDATE cx27.receipts SET status='approved',bank_reference=$2 WHERE id=$1",[receipt,ref]);
+ for(const [i,line] of lines.entries())await db.query('INSERT INTO cx27.ledger(member_id,receipt_id,line_index,category,amount_cents,competence,approved_by) VALUES($1,$2,$3,$4,$5,$6,$7)',[m,receipt,i,line.category,line.amountCents,line.competence,'teste']);
+ await db.query("INSERT INTO cx27.bank_entries(entry_on,direction,amount_cents,bank_reference,actor) VALUES('2027-01-16','credit',23100,$1,'teste')",[ref]);
+ const expense=h().toUpperCase();await db.query("INSERT INTO cx27.cash_entries(kind,entry_on,amount_cents,description,bank_reference,actor) VALUES('expense','2027-01-16',100,'TESTE',$1,'teste')",[expense]);
+ await db.query("INSERT INTO cx27.bank_entries(entry_on,direction,amount_cents,bank_reference,actor) VALUES('2027-01-16','debit',100,$1,'teste')",[expense]);
+ const after=await ops.operations(db);assert.equal(after.balance-before.balance,23000);assert.equal(after.result-before.result,8000);assert.equal(after.capital-before.capital,15000);assert.equal(after.reconciliation.find(x=>x.bank_reference===ref).status,'Conciliado');assert.equal(after.reconciliation.find(x=>x.bank_reference===expense).status,'Conciliado');
+ finance=await fin.getFinance(db,m);assert.equal(finance.calendar[0].status,'Pago');assert.equal(finance.calendar[0].balance,0);await fin.syncContributions(db,m,4,'teste');finance=await fin.getFinance(db,m);assert.equal(finance.calendar[0].quotas,3);assert.equal(finance.calendar[1].quotas,4);
+ const request=(await db.query("INSERT INTO cx27.loan_requests(member_id,amount_cents,due_on,notes) VALUES($1,10000,'2027-02-15','TESTE') RETURNING id",[m])).rows[0].id;assert.ok((await ops.operations(db)).requests.some(r=>r.id===request&&r.status==='pending'));
+ await db.query('SAVEPOINT duplicate_request');await assert.rejects(db.query("INSERT INTO cx27.loan_requests(member_id,amount_cents,due_on,notes) VALUES($1,20000,'2027-03-15','TESTE')",[m]),{code:'23505'});await db.query('ROLLBACK TO SAVEPOINT duplicate_request');
+ }finally{if(db){try{await db.query('ROLLBACK');}finally{db.release();}}await pool.end();}
+});

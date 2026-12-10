@@ -331,11 +331,13 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
         const client=await database().connect();
         try {
           await client.query('BEGIN');
+          await ops.lock(client);
           const q=await client.query('SELECT id,member_id,allocations,status,paid_on::text,amount_cents,file_sha256 FROM cx27.receipts WHERE id=$1 FOR UPDATE',[id]);
           if(!q.rowCount||q.rows[0].status!=='pending')throw fail('Comprovante inexistente ou já conferido.',409);
           const r=q.rows[0];
           const bankRef=decision==='approved'?fin.bankReference(b.bankReference):null;
           if(decision==='approved'){
+            const duplicate=await client.query("SELECT 1 FROM cx27.cash_entries WHERE bank_reference=$1 UNION ALL SELECT 1 FROM cx27.loans WHERE bank_reference=$1",[bankRef]);if(duplicate.rowCount)throw fail('Identificador bancário já contabilizado.',409);
             await fin.validateApproval(client,r);
             for(const [i,line] of r.allocations.entries()) await client.query('INSERT INTO cx27.ledger (member_id,receipt_id,line_index,category,amount_cents,competence,event_name,approved_by,loan_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
               [r.member_id,r.id,i,line.category,line.amountCents,line.competence,line.eventName,a.email,line.loanId||null]);

@@ -101,9 +101,10 @@ async function issueLoan(pool,b,actor){
  if(!ID.test(String(b.memberId||''))||!dateOK(b.issuedOn)||b.issuedOn>today()||!dateOK(b.dueOn)||b.dueOn<b.issuedOn)throw fail('Informe datas válidas e um desembolso já realizado.');
  const principal=cents(b.principalCents),rate=LOAN_RATE_BPS,ref=bankReference(b.bankReference),notes=String(b.notes||'').trim();
  if(!Number.isInteger(rate)||rate<0||rate>10000||notes.length<8||notes.length>800)throw fail('Informe a taxa contratada e a justificativa (8 a 800 caracteres).');
- return transaction(pool,async db=>{const m=await memberLock(db,b.memberId);if(m.status!=='active')throw fail('Associado não está ativo.',409);
+ return transaction(pool,async db=>{await db.query("SELECT pg_advisory_xact_lock(2712027)");const m=await memberLock(db,b.memberId);if(m.status!=='active')throw fail('Associado não está ativo.',409);
+ const duplicate=await db.query("SELECT 1 FROM cx27.cash_entries WHERE bank_reference=$1 UNION ALL SELECT 1 FROM cx27.receipts WHERE bank_reference=$1",[ref]);if(duplicate.rowCount)throw fail('Identificador bancário já contabilizado.',409);
  const requestId=b.requestId||null;
- if(requestId){if(!ID.test(requestId))throw fail('Solicitação inválida.');const r=(await db.query('SELECT * FROM cx27.loan_requests WHERE id=$1 FOR UPDATE',[requestId])).rows[0];if(!r||r.status!=='approved'||r.member_id!==b.memberId||Number(r.amount_cents)!==principal||String(r.due_on instanceof Date?r.due_on.toISOString().slice(0,10):r.due_on)!==b.dueOn)throw fail('Solicitação não corresponde ao desembolso.',409);}
+ if(requestId){if(!ID.test(requestId))throw fail('Solicitação inválida.');const r=(await db.query('SELECT *,due_on::text AS due_text FROM cx27.loan_requests WHERE id=$1 FOR UPDATE',[requestId])).rows[0];if(!r||r.status!=='approved'||r.member_id!==b.memberId||Number(r.amount_cents)!==principal||r.due_text!==b.dueOn)throw fail('Solicitação não corresponde ao desembolso.',409);}
  const x=await db.query('INSERT INTO cx27.loans(member_id,issued_on,principal_cents,monthly_rate_bps,due_on,bank_reference,notes,created_by,request_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id',[b.memberId,b.issuedOn,principal,rate,b.dueOn,ref,notes,actor,requestId]);
  if(requestId)await db.query("UPDATE cx27.loan_requests SET status='fulfilled' WHERE id=$1",[requestId]);
  await audit(db,'loan',x.rows[0].id,'issue',actor,{memberId:b.memberId,principalCents:principal,monthlyRateBps:rate,issuedOn:b.issuedOn,dueOn:b.dueOn});return {success:true,id:x.rows[0].id};});
