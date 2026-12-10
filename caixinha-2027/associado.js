@@ -39,7 +39,7 @@
   await api('login','POST',{cpf:$('loginCpf').value,password:$('loginPassword').value});$('loginPassword').value='';await load();
  }catch(err){tell(err.message,true);}finally{btn.disabled=false;}};
  $('logout').onclick=async()=>{try{await api('logout','POST',{});}catch{}data=null;$('profileForm').reset();activeCategory='';resetCorrection();$('receiptForm').reset();resetAllocations();selected.clear();tab('categories');$('app').style.display='none';$('loginArea').hidden=false;authMode('login');tell('Sessão encerrada.');};
- function tab(name){for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('selected',b.dataset.tab===name);for(const x of ['categories','payments','submit','ledger','events','profile'])$('tab-'+x).hidden=x!==name;}
+ function tab(name){for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('selected',b.dataset.tab===name);for(const x of ['categories','payments','submit','ledger','events','requests','profile'])$('tab-'+x).hidden=x!==name;}
  $('tabs').onclick=e=>{const btn=e.target.closest('[data-tab]');if(btn)tab(btn.dataset.tab);};
  function moneyInput(n){return (Number(n)/100).toFixed(2).replace('.',',');}
  function allocations(){return [...$('allocationList').querySelectorAll('.allocation')];}
@@ -268,10 +268,18 @@
    }root.appendChild(box);
   }if(!(data.events||[]).length)root.innerHTML='<p>Nenhum evento de 2027 foi aberto pela administração ainda.</p>';
  }
+ async function loadRequests(){
+  const x=await api('me/loan-requests');$('myLoanRequests').innerHTML=x.requests.length?x.requests.map(r=>'<div class="item"><strong>'+brl(r.amount_cents)+'</strong><p>'+esc(r.due_on+' • '+({pending:'Aguardando análise',approved:'Aprovado, aguardando desembolso',rejected:'Recusado',fulfilled:'Desembolsado'}[r.status]))+'</p><p>'+esc(r.review_notes||'')+'</p></div>').join(''):'<p>Nenhuma solicitação enviada.</p>';
+ }
+ $('requestLoanForm').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await api('me/loan-requests','POST',{amountCents:cents($('requestAmount').value),dueOn:$('requestDue').value,notes:$('requestNotes').value});$('requestLoanForm').reset();await loadRequests();tell('Solicitação encaminhada à administração.');}catch(err){tell(err.message,true);}finally{b.disabled=false;}};
+ const memberPushNote=s=>{$('memberPushStatus').textContent=s;};
+ async function memberRegistration(){if(!('serviceWorker' in navigator)||!('PushManager' in window)||!('Notification' in window))throw Error('Navegador sem suporte a notificações.');await navigator.serviceWorker.register('/sw.js',{scope:'/'});return navigator.serviceWorker.ready;}
+ $('enableMemberPush').onclick=async()=>{try{if(await Notification.requestPermission()!=='granted')throw Error('Permissão não concedida.');const config=await api('me/reminders'),reg=await memberRegistration(),s=atob(config.publicKey.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-config.publicKey.length%4)%4));let sub=await reg.pushManager.getSubscription();if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(s,c=>c.charCodeAt(0))});await api('me/reminders','POST',{subscription:sub.toJSON()});memberPushNote('Lembretes cadastrados. A entrega depende do navegador e do servidor disponível.');}catch(e){memberPushNote(e.message);}};
+ $('disableMemberPush').onclick=async()=>{try{const reg=await memberRegistration(),sub=await reg.pushManager.getSubscription();if(sub)await api('me/reminders/disable','POST',{subscription:sub.toJSON()});memberPushNote('Lembretes deste cadastro desativados.');}catch(e){memberPushNote(e.message);}};
  async function load(){
   data=await api('me');$('loginArea').hidden=true;$('app').style.display='block';
   $('memberName').textContent=data.member.name.split(' ')[0];$('cpfLast4').textContent=data.member.cpfLast4;
   $('profileName').value=data.member.name;$('profileCpf').textContent=data.member.cpfLast4;$('profilePhone').value=data.member.phone;$('profileAddress').value=data.member.address;$('profileReference').value=data.member.reference||'';$('profileQuotaCount').value=data.member.quotaCount??'A confirmar';$('profilePixType').value=data.member.pixType||'';$('profilePixKey').value=data.member.pixKey||'';
-  previewContribution();renderMyCalendar();payments();events();
+  previewContribution();renderMyCalendar();payments();events();loadRequests().catch(e=>{$('myLoanRequests').textContent=e.message;});
  }
  if(!resetToken)load().catch(()=>{});})();

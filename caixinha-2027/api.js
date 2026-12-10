@@ -4,6 +4,7 @@ const { Pool } = require('pg');
 const { randomBytes, createHash, createHmac, scryptSync, timingSafeEqual } = require('node:crypto');
 const {vapid,validatedSubscription,send,createPush}=require('./push');
 const fin=require('./finance');
+const ops=require('./operations');
 const MAX_BYTES = 1024 * 1024;
 const CATEGORIES = new Set(['Mensalidade','Juros de mensalidade','Juros por atraso','Rifa','Evento','Pagamento de empréstimo','Juros de empréstimo','Outros']);
 const ID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -155,7 +156,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
   async function route(req,res,url) {
     const p=url.pathname;
     if(p==='/api/2027/ready'&&req.method==='GET'){
-      try{const q=await database().query("SELECT current_database() AS db, count(*)::int AS tables FROM information_schema.tables WHERE table_schema='cx27' AND table_name IN ('members','sessions','receipts','ledger','events','event_numbers','member_simulations','admin_push_devices','admin_push_queue','monthly_obligations','loans','loan_interest_due','audit_log','password_resets','associate_roster')"); if(q.rows[0].db!=='caixinha_2027'||q.rows[0].tables!==15)throw fail('Banco 2027 incompleto.',503);respond(res,200,{ready:true,registrationOpen:process.env.CAIXINHA27_REGISTRATION_OPEN==='true'});}
+      try{const q=await database().query("SELECT current_database() AS db, count(*)::int AS tables FROM information_schema.tables WHERE table_schema='cx27' AND table_name IN ('members','sessions','receipts','ledger','events','event_numbers','member_simulations','admin_push_devices','admin_push_queue','monthly_obligations','loans','loan_interest_due','audit_log','password_resets','associate_roster','cash_entries','bank_entries','loan_requests','member_push_devices','member_push_sent')"); if(q.rows[0].db!=='caixinha_2027'||q.rows[0].tables!==20)throw fail('Banco 2027 incompleto.',503);respond(res,200,{ready:true,registrationOpen:process.env.CAIXINHA27_REGISTRATION_OPEN==='true'});}
       catch{respond(res,503,{ready:false});}
       return;
     }
@@ -247,6 +248,10 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       if(p==='/api/2027/admin/summary'&&req.method==='GET'){
         const q=await database().query("SELECT (SELECT count(*)::int FROM cx27.members WHERE status='active') AS active,(SELECT count(*)::int FROM cx27.receipts WHERE status='pending') AS pending,(SELECT coalesce(sum(amount_cents),0)::text FROM cx27.ledger) AS received");const row=q.rows[0];respond(res,200,{activeMembers:row.active,pendingCount:row.pending,receivedCents:row.received});return;
       }
+      if(p==='/api/2027/admin/operations'&&req.method==='GET'){respond(res,200,await ops.operations(database()));return;}
+      if(p==='/api/2027/admin/cash'&&req.method==='POST'){respond(res,201,await ops.addCash(database(),await bodyJson(req),email));return;}
+      if(p==='/api/2027/admin/bank-import'&&req.method==='POST'){respond(res,200,await ops.importBank(database(),await bodyJson(req),email));return;}
+      if(p==='/api/2027/admin/loan-request'&&req.method==='POST'){respond(res,200,await ops.reviewRequest(database(),await bodyJson(req),email));return;}
       if(p==='/api/2027/admin/finance'&&req.method==='GET'){respond(res,200,await fin.dashboard(database()));return;}
       if(p==='/api/2027/admin/obligations'&&req.method==='POST'){respond(res,200,await fin.setObligations(database(),await bodyJson(req),email));return;}
       if(p==='/api/2027/admin/loan'&&req.method==='POST'){respond(res,201,await fin.issueLoan(database(),await bodyJson(req),email));return;}
@@ -367,6 +372,11 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       respond(res,404,{error:'Rota administrativa desconhecida.'});return;
     }
     const m=await member(req,res,respond);if(!m)return;
+    if(p==='/api/2027/me/loan-requests'&&req.method==='GET'){const q=await database().query('SELECT id,amount_cents,due_on::text,notes,status,review_notes,created_at FROM cx27.loan_requests WHERE member_id=$1 ORDER BY created_at DESC',[m.id]);respond(res,200,{requests:q.rows});return;}
+    if(p==='/api/2027/me/loan-requests'&&req.method==='POST'){rate(req,'loan-request',5);respond(res,201,await ops.requestLoan(database(),m.id,await bodyJson(req)));return;}
+    if(p==='/api/2027/me/reminders'&&req.method==='GET'){respond(res,200,{publicKey:vapid().publicKey});return;}
+    if(p==='/api/2027/me/reminders'&&req.method==='POST'){const b=await bodyJson(req),s=validatedSubscription(b.subscription);const q=await database().query('INSERT INTO cx27.member_push_devices(member_id,endpoint,subscription) VALUES($1,$2,$3::jsonb) ON CONFLICT(endpoint) DO UPDATE SET subscription=EXCLUDED.subscription WHERE cx27.member_push_devices.member_id=EXCLUDED.member_id RETURNING id',[m.id,s.endpoint,JSON.stringify(s)]);if(!q.rowCount)throw fail('Dispositivo já associado a outra conta.',409);push.kick();respond(res,200,{success:true});return;}
+    if(p==='/api/2027/me/reminders/disable'&&req.method==='POST'){const b=await bodyJson(req),s=validatedSubscription(b.subscription);await database().query('DELETE FROM cx27.member_push_devices WHERE member_id=$1 AND endpoint=$2',[m.id,s.endpoint]);respond(res,200,{success:true});return;}
     if(p==='/api/2027/me/profile'&&req.method==='POST'){
       rate(req,'update-profile',5);const details=profileDetails(await bodyJson(req));
       await fin.transaction(database(),db=>saveProfile(db,m.id,details,m.id,true));

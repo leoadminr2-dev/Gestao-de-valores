@@ -22,7 +22,7 @@ function validatedSubscription(s){
 }
 async function send(subscription,kind='receipt',tag='cx27-review'){
  const s=validatedSubscription(subscription);
- await webpush.sendNotification(s,JSON.stringify({title:TITLE,body:kind==='test'?'Notificações ativadas neste celular.':BODY,tag,url:'/gestao/2027#conferencia'}),{vapidDetails:vapid(),TTL:86400,urgency:'high',timeout:8000});
+ await webpush.sendNotification(s,JSON.stringify({title:TITLE,body:kind==='test'?'Notificações ativadas neste celular.':kind==='member'?'Consulte seu calendário de pagamentos.':BODY,tag,url:kind==='member'?'/caixinha-2027':'/gestao/2027#conferencia'}),{vapidDetails:vapid(),TTL:86400,urgency:'high',timeout:8000});
 }
 function createPush(db){
  let running=false,timer=null,rerun=false;
@@ -46,6 +46,12 @@ function createPush(db){
      console.error('CX27 push delivery:',e.statusCode||e.code||e.name);
     }
    }));
+   // Lembrete genérico, uma entrega por dispositivo e dia; sem dados financeiros na tela bloqueada.
+   const day=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+   if(/^2027-(0[1-9]|1[01])-(10|14|15|16)$/.test(day)){
+    const jobs=await pool.query("SELECT d.id,d.subscription FROM cx27.member_push_devices d JOIN cx27.members m ON m.id=d.member_id WHERE m.status='active' AND EXISTS(SELECT 1 FROM cx27.monthly_obligations o WHERE o.member_id=m.id AND o.competence=$1 AND o.amount_cents>COALESCE((SELECT sum(l.amount_cents) FROM cx27.ledger l WHERE l.member_id=o.member_id AND l.category=o.category AND l.competence=o.competence),0)) AND NOT EXISTS(SELECT 1 FROM cx27.receipts r CROSS JOIN LATERAL jsonb_array_elements(r.allocations) a WHERE r.member_id=m.id AND r.status='pending' AND a->>'competence'=$1 AND a->>'category' IN ('Mensalidade','Juros de mensalidade')) AND NOT EXISTS(SELECT 1 FROM cx27.member_push_sent s WHERE s.device_id=d.id AND s.reminder_on=$2) LIMIT 100",[day.slice(0,7),day]);
+    for(const job of jobs.rows){const claim=await pool.query('INSERT INTO cx27.member_push_sent(device_id,reminder_on) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING device_id',[job.id,day]);if(!claim.rowCount)continue;try{await send(job.subscription,'member','cx27-member');}catch(e){if([404,410].includes(e.statusCode))await pool.query('DELETE FROM cx27.member_push_devices WHERE id=$1',[job.id]);else await pool.query('DELETE FROM cx27.member_push_sent WHERE device_id=$1 AND reminder_on=$2',[job.id,day]);}}
+   }
    const next=await pool.query("SELECT extract(epoch FROM (min(next_attempt)-now()))::float8 AS seconds FROM cx27.admin_push_queue WHERE state='pending'");
    const seconds=next.rows[0]?.seconds;if(seconds!==null&&seconds!==undefined)kick(Math.max(1000,Math.min(900000,seconds*1000)));else kick(3600000);
   }finally{running=false;if(rerun){rerun=false;kick();}}
