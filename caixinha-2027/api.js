@@ -32,6 +32,19 @@ function cpfDigits(input) {
   const dv=(n)=>{let s=0;for(let i=0;i<n;i++)s+=Number(x[i])*(n+1-i);let r=11-s%11;return r>9?0:r;};
   return Number(x[9])===dv(9)&&Number(x[10])===dv(10)?x:'';
 }
+function pixDetails(b) {
+  const type=String(b.pixType||''), raw=String(b.pixKey||'').trim();
+  if(!raw||raw.length>77)throw fail('Informe uma chave Pix válida.');
+  let key=raw;
+  if(type==='CPF'){key=cpfDigits(raw);}
+  else if(type==='CNPJ'){key=raw.replace(/[.\-\/\s]/g,'').toUpperCase();if(!/^[A-Z0-9]{12}\d{2}$/.test(key))key='';}
+  else if(type==='Telefone'){key=raw.replace(/[\s().-]/g,'');if(/^\d{11}$/.test(key))key='+55'+key;if(!/^\+55\d{11}$/.test(key))key='';}
+  else if(type==='E-mail'){if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(key))key='';}
+  else if(type==='Aleatória'){key=key.toLowerCase();if(!ID_RE.test(key))key='';}
+  else key='';
+  if(!key)throw fail('A chave Pix não corresponde ao tipo selecionado.');
+  return {type,key};
+}
 function cpfHmac(cpf) { return createHmac('sha256',process.env.ASSOCIATE27_PEPPER).update(cpf).digest('hex'); }
 function passHash(password, salt) { return scryptSync(password+process.env.ASSOCIATE27_PEPPER,Buffer.from(salt,'hex'),64).toString('hex'); }
 function safeEqual(a,b) {
@@ -96,7 +109,7 @@ async function member(req,res,respond) {
   const key=cookie(req);
   if(!key){respond(res,401,{error:'Entre no seu cadastro para continuar.'});return null;}
   const q=await database().query(
-    "SELECT m.id,m.full_name,m.cpf_last4,m.phone,m.address,m.status,s.expires_at FROM cx27.sessions s JOIN cx27.members m ON m.id=s.member_id WHERE s.token_hash=$1 AND s.expires_at>now() LIMIT 1",
+    "SELECT m.id,m.full_name,m.cpf_last4,m.phone,m.address,m.pix_type,m.pix_key,m.status,s.expires_at FROM cx27.sessions s JOIN cx27.members m ON m.id=s.member_id WHERE s.token_hash=$1 AND s.expires_at>now() LIMIT 1",
     [sha(key)]);
   if(!q.rowCount||q.rows[0].status!=='active'){respond(res,401,{error:'Sessão inválida ou cadastro aguardando aprovação.'});return null;}
   return q.rows[0];
@@ -137,8 +150,9 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       if(!/^\d{10,11}$/.test(phone))throw fail('Informe telefone com DDD.');
       if(address.length<12||address.length>240)throw fail('Informe endereço completo, com número e cidade.');
       if(pwd.length<10||pwd.length>128)throw fail('Crie uma senha de 10 a 128 caracteres.');
+      const pix=pixDetails(b);
       const salt=randomBytes(16).toString('hex');
-      const values=[name,cpfHmac(cpf),cpf.slice(-4),phone,address,salt,passHash(pwd,salt)];
+      const values=[name,cpfHmac(cpf),cpf.slice(-4),phone,address,salt,passHash(pwd,salt),pix.type,pix.key];
       if(invited){
         const client=await database().connect();
         try{
@@ -146,12 +160,12 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
           await client.query('LOCK TABLE cx27.members IN SHARE ROW EXCLUSIVE MODE');
           const check=await client.query('SELECT EXISTS(SELECT 1 FROM cx27.members) AS used');
           if(check.rows[0].used)throw fail('Convite inicial já utilizado. Entre com seu CPF.',409);
-          await client.query("INSERT INTO cx27.members (full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash,status,approved_at,approved_by) VALUES($1,$2,$3,$4,$5,$6,$7,'active',now(),'convite-inicial')",values);
+          await client.query("INSERT INTO cx27.members (full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash,pix_type,pix_key,status,approved_at,approved_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'active',now(),'convite-inicial')",values);
           await client.query('COMMIT');
         }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
         respond(res,201,{success:true,active:true,message:'Cadastro ativado. Entre com seu CPF e senha.'});return;
       }
-      await database().query('INSERT INTO cx27.members (full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash) VALUES($1,$2,$3,$4,$5,$6,$7)',values);
+      await database().query('INSERT INTO cx27.members (full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash,pix_type,pix_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',values);
       respond(res,201,{success:true,message:'Cadastro recebido. O acesso será liberado após a conferência dos responsáveis.'});return;
     }
     if(p==='/api/2027/password/reset'&&req.method==='POST'){
@@ -254,7 +268,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       if(p==='/api/2027/admin/dashboard'&&req.method==='GET'){
         push.kick();
         const db=database(),[members,receipts,events,numbers,pending]=await Promise.all([
-          db.query('SELECT id,full_name,cpf_last4,phone,address,status,created_at,approved_at FROM cx27.members ORDER BY created_at DESC LIMIT 500'),
+          db.query('SELECT id,full_name,cpf_last4,phone,address,pix_type,pix_key,status,created_at,approved_at FROM cx27.members ORDER BY created_at DESC LIMIT 500'),
           db.query('SELECT r.id,r.member_id,m.full_name,r.paid_on,r.amount_cents,r.allocations,r.status,r.notes,r.review_notes,r.submitted_at,r.reviewed_by,r.bank_reference FROM cx27.receipts r JOIN cx27.members m ON m.id=r.member_id ORDER BY (r.status=\'pending\') DESC,r.submitted_at DESC LIMIT 600'),
           db.query('SELECT * FROM cx27.events ORDER BY created_at DESC LIMIT 80'),
           db.query('SELECT n.event_id,n.number,n.member_id,m.full_name FROM cx27.event_numbers n JOIN cx27.members m ON m.id=n.member_id ORDER BY n.event_id,n.number LIMIT 10000'),
@@ -319,6 +333,14 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       respond(res,404,{error:'Rota administrativa desconhecida.'});return;
     }
     const m=await member(req,res,respond);if(!m)return;
+    if(p==='/api/2027/me/pix'&&req.method==='POST'){
+      rate(req,'update-pix',5);const pix=pixDetails(await bodyJson(req));
+      await fin.transaction(database(),async db=>{
+        await db.query('UPDATE cx27.members SET pix_type=$2,pix_key=$3 WHERE id=$1',[m.id,pix.type,pix.key]);
+        await fin.audit(db,'member',m.id,'pix-updated',m.id);
+      });
+      respond(res,200,{success:true});return;
+    }
     if(p==='/api/2027/me'&&req.method==='GET'){
       const db=database();
       const [receipts,ledger,approved,events,numbers,occupied,simulation,categoryTotals,finance]=await Promise.all([
@@ -331,7 +353,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
         db.query('SELECT scenario FROM cx27.member_simulations WHERE member_id=$1',[m.id]),
         db.query("SELECT a->>'category' AS category,r.status,coalesce(sum((a->>'amountCents')::bigint),0)::text AS total FROM cx27.receipts r CROSS JOIN LATERAL jsonb_array_elements(r.allocations) a WHERE r.member_id=$1 GROUP BY a->>'category',r.status",[m.id]),fin.getFinance(db,m.id)
       ]);
-      respond(res,200,{member:{name:m.full_name,cpfLast4:m.cpf_last4,phone:m.phone,address:m.address},receipts:receipts.rows,ledger:ledger.rows,approvedCents:approved.rows[0].total,events:events.rows,numbers:numbers.rows,occupied:occupied.rows,simulation:simulation.rows[0]?.scenario||null,categoryTotals:categoryTotals.rows,finance});return;
+      respond(res,200,{member:{name:m.full_name,cpfLast4:m.cpf_last4,phone:m.phone,address:m.address,pixType:m.pix_type,pixKey:m.pix_key},receipts:receipts.rows,ledger:ledger.rows,approvedCents:approved.rows[0].total,events:events.rows,numbers:numbers.rows,occupied:occupied.rows,simulation:simulation.rows[0]?.scenario||null,categoryTotals:categoryTotals.rows,finance});return;
     }
     if(p==='/api/2027/receipt/correct'&&req.method==='POST'){
       rate(req,'receipt-correct',10);
@@ -379,4 +401,4 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
   }
   return {handle};
 }
-module.exports={createCaixinha27Api,cpfDigits,parseReceipt,fileOk,validDate,validInvite,MAX_BYTES};
+module.exports={pixDetails,createCaixinha27Api,cpfDigits,parseReceipt,fileOk,validDate,validInvite,MAX_BYTES};

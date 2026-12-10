@@ -225,3 +225,5 @@ test('lista importada não é acessível sem autenticação administrativa',asyn
  await api.handle({method:'GET',headers:{},socket:{remoteAddress:'127.0.0.93'}},{},new URL('https://example.invalid/api/2027/admin/roster'));
  assert.equal(result.status,401);assert.ok(!('entries' in result.data));
 });
+
+ test('Pix: normaliza telefone e aceita os formatos previstos',()=>{const {pixDetails}=require('../caixinha-2027/api');assert.deepEqual(pixDetails({pixType:'Telefone',pixKey:'(21) 99999-0000'}),{type:'Telefone',key:'+5521999990000'});assert.equal(pixDetails({pixType:'E-mail',pixKey:'teste@example.com'}).key,'teste@example.com');assert.equal(pixDetails({pixType:'Aleatória',pixKey:'123e4567-e89b-12d3-a456-426614174000'}).type,'Aleatória');assert.throws(()=>pixDetails({pixType:'CPF',pixKey:'123'}));assert.throws(()=>pixDetails({}));});

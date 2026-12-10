@@ -30,13 +30,14 @@
  $('showRegister').onclick=()=>authMode('register');
  api('ready').then(r=>{if(r.ready&&(r.registrationOpen||invite)){$('showRegister').disabled=false;if(invite){authMode('register');tell('Convite individual: preencha seus dados e crie sua senha para ativar o acesso.');}}else{$('showRegister').textContent='Cadastros em breve';}}).catch(()=>{$('showRegister').textContent='Cadastros em breve';});
  $('registerForm').onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;try{
-  const result=await api('register','POST',{invite,fullName:$('fullName').value,cpf:$('cpf').value,phone:$('phone').value,address:$('address').value,password:$('password').value});
+  const result=await api('register','POST',{invite,fullName:$('fullName').value,cpf:$('cpf').value,phone:$('phone').value,address:$('address').value,pixType:$('regPixType').value,pixKey:$('regPixKey').value,password:$('password').value});
   $('registerForm').reset();authMode('login');invite='';tell(result.active?'Acesso ativado! Entre com seu CPF e a senha que acabou de criar.':'Cadastro recebido! Aguarde a aprovação dos responsáveis antes de entrar.');
  }catch(err){tell(err.message,true);}finally{btn.disabled=false;}};
+ $('pixForm').onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;try{await api('me/pix','POST',{pixType:$('profilePixType').value,pixKey:$('profilePixKey').value});await load();tab('profile');tell('Chave Pix atualizada.');}catch(err){tell(err.message,true);}finally{btn.disabled=false;}};
  $('loginForm').onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;try{
   await api('login','POST',{cpf:$('loginCpf').value,password:$('loginPassword').value});$('loginPassword').value='';await load();
  }catch(err){tell(err.message,true);}finally{btn.disabled=false;}};
- $('logout').onclick=async()=>{try{await api('logout','POST',{});}catch{}data=null;activeCategory='';resetCorrection();$('receiptForm').reset();resetAllocations();selected.clear();tab('categories');$('app').style.display='none';$('loginArea').hidden=false;authMode('login');tell('Sessão encerrada.');};
+ $('logout').onclick=async()=>{try{await api('logout','POST',{});}catch{}data=null;$('pixForm').reset();activeCategory='';resetCorrection();$('receiptForm').reset();resetAllocations();selected.clear();tab('categories');$('app').style.display='none';$('loginArea').hidden=false;authMode('login');tell('Sessão encerrada.');};
  function tab(name){for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('selected',b.dataset.tab===name);for(const x of ['categories','payments','submit','ledger','events','profile'])$('tab-'+x).hidden=x!==name;}
  $('tabs').onclick=e=>{const btn=e.target.closest('[data-tab]');if(btn)tab(btn.dataset.tab);};
  function moneyInput(n){return (Number(n)/100).toFixed(2).replace('.',',');}
@@ -232,7 +233,7 @@
  async function load(){
   data=await api('me');$('loginArea').hidden=true;$('app').style.display='block';
   $('memberName').textContent=data.member.name.split(' ')[0];$('cpfLast4').textContent=data.member.cpfLast4;
-  $('profileName').textContent=data.member.name;$('profileCpf').textContent=data.member.cpfLast4;$('profilePhone').textContent=data.member.phone;$('profileAddress').textContent=data.member.address;
+  $('profileName').textContent=data.member.name;$('profileCpf').textContent=data.member.cpfLast4;$('profilePhone').textContent=data.member.phone;$('profileAddress').textContent=data.member.address;$('profilePixType').value=data.member.pixType||'';$('profilePixKey').value=data.member.pixKey||'';
   payments();events();
  }
  if(!resetToken)load().catch(()=>{});})();
