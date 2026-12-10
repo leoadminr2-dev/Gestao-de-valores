@@ -55,7 +55,7 @@
    if(!pushSettings)checkPush();
    const ms=state.members||[], rs=(state.receipts||[]).slice().sort((a,b)=>Number(b.status==='pending')-Number(a.status==='pending')),es=state.events||[],ns=state.numbers||[];
    const pending=Number(state.pendingCount??rs.filter(x=>x.status==='pending').length);$('pendingBadge').textContent=pending+' pendente(s)';$('navPending').textContent=String(pending);$('navPending').hidden=!pending;
-   $('members').innerHTML=ms.length?ms.map(m=>'<tr><td><strong>'+esc(m.full_name)+'</strong><br><small>CPF ***.***.'+esc(m.cpf_last4)+'</small></td><td>'+esc(m.phone)+'<br><small>'+esc(m.address)+'</small><br><small>Referência: '+esc(m.address_reference||'Não informada')+'</small><br><small>Pix: '+(m.pix_key?esc(m.pix_type)+' — '+esc(m.pix_key):'Não informado')+'</small></td><td>'+esc(m.status==='pending'?'Aguardando':m.status==='active'?'Ativo':'Bloqueado')+'<br><small>'+esc(new Date(m.created_at).toLocaleDateString('pt-BR'))+'</small></td><td><div class="actions">'+
+   $('members').innerHTML=ms.length?ms.map(m=>'<tr><td><strong>'+esc(m.full_name)+'</strong><br><small>CPF ***.***.'+esc(m.cpf_last4)+'</small><br><small>Cotas: '+esc(m.quota_count??'A confirmar')+'</small></td><td>'+esc(m.phone)+'<br><small>'+esc(m.address)+'</small><br><small>Referência: '+esc(m.address_reference||'Não informada')+'</small><br><small>Pix: '+(m.pix_key?esc(m.pix_type)+' — '+esc(m.pix_key):'Não informado')+'</small></td><td>'+esc(m.status==='pending'?'Aguardando':m.status==='active'?'Ativo':'Bloqueado')+'<br><small>'+esc(new Date(m.created_at).toLocaleDateString('pt-BR'))+'</small></td><td><div class="actions">'+
     '<button type="button" class="secondary" data-edit-member="'+esc(m.id)+'">Editar cadastro</button>'+ 
     (m.status!=='active'?'<button data-member="'+esc(m.id)+'" data-status="active">Aprovar</button>':'')+
     (m.status!=='blocked'?'<button class="danger" data-member="'+esc(m.id)+'" data-status="blocked">Bloquear</button>':'')+(m.status==='active'?'<button type="button" class="secondary" data-reset-member="'+esc(m.id)+'">Recuperar senha</button>':'')+
@@ -90,8 +90,7 @@
   $('rosterRows').innerHTML=matches.map(r=>'<tr><td>'+esc(r.full_name)+'</td><td>'+esc(r.quota_count)+'</td></tr>').join('')||'<tr><td colspan="2">Nenhum nome encontrado.</td></tr>';
  }
  $('rosterSearch').oninput=renderRoster;
- $('obMember').onchange=()=>{
-  const id=$('obMember').value;
+ function suggestedQuotas(id){
   const existing=(finance?.obligations||[]).filter(o=>o.member_id===id);
   const counts=[...new Set(existing.map(o=>Number(o.quota_count)))];
   const normalize=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().replace(/\s+/g,' ').toLowerCase();
@@ -100,8 +99,9 @@
   const matches=m?roster.filter(x=>!x.member_id&&normalize(x.full_name)===normalize(m.full_name)):[];
   const sameName=m?(state?.members||[]).filter(x=>normalize(x.full_name)===normalize(m.full_name)):[];
   const suggestion=historical||(matches.length===1&&sameName.length===1?matches[0]:null);
-  $('obQuotas').value=counts.length===1?counts[0]:suggestion?suggestion.quota_count:1;
- };
+  return m?.quota_count??(counts.length===1?counts[0]:suggestion?suggestion.quota_count:'');
+ }
+ $('obMember').onchange=()=>{$('obQuotas').value=suggestedQuotas($('obMember').value);};
  function fillSelect(id,rows){const el=$(id),previous=el.value;el.innerHTML='<option value="">Selecione</option>'+rows.map(([id,label])=>'<option value="'+esc(id)+'">'+esc(label)+'</option>').join('');if(rows.some(r=>r[0]===previous))el.value=previous;}
  function period(){
   if(!finance)return;const m=$('financePeriod').value,rows=m?finance.months.filter(x=>x.month===m):finance.categories,loans=m?finance.loans.filter(x=>x.issued_on.startsWith(m)):finance.loans;
@@ -134,11 +134,11 @@
  $('cancelMemberEdit').onclick=closeMemberEdit;
  $('editMemberForm').onsubmit=async e=>{e.preventDefault();if(!editingMember)return;const btn=e.submitter;btn.disabled=true;try{
   if(!confirm('Confirma a atualização dos dados deste associado? Confira a titularidade da chave Pix antes de qualquer pagamento.'))return;
-  await api('member/profile','POST',{memberId:editingMember,fullName:$('editName').value,address:$('editAddress').value,phone:$('editPhone').value,reference:$('editReference').value,pixType:$('editPixType').value,pixKey:$('editPixKey').value});
+  await api('member/profile','POST',{memberId:editingMember,fullName:$('editName').value,address:$('editAddress').value,phone:$('editPhone').value,reference:$('editReference').value,quotaCount:$('editQuotaCount').value,pixType:$('editPixType').value,pixKey:$('editPixKey').value});
   closeMemberEdit();await refresh();tell('Cadastro atualizado.');
  }catch(err){tell(err.message,true);}finally{btn.disabled=false;}};
  $('members').addEventListener('click',e=>{const b=e.target.closest('[data-edit-member]');if(!b)return;const m=(state?.members||[]).find(x=>x.id===b.dataset.editMember);if(!m)return;
-  editingMember=m.id;$('editName').value=m.full_name;$('editAddress').value=m.address;$('editPhone').value=m.phone;$('editReference').value=m.address_reference||'';$('editPixType').value=m.pix_type||'';$('editPixKey').value=m.pix_key||'';$('editMemberForm').hidden=false;$('editMemberForm').scrollIntoView({behavior:'smooth',block:'start'});
+  editingMember=m.id;$('editName').value=m.full_name;$('editAddress').value=m.address;$('editPhone').value=m.phone;$('editReference').value=m.address_reference||'';$('editQuotaCount').value=suggestedQuotas(m.id);$('editPixType').value=m.pix_type||'';$('editPixKey').value=m.pix_key||'';$('editMemberForm').hidden=false;$('editMemberForm').scrollIntoView({behavior:'smooth',block:'start'});
  });
  document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-member],[data-receipt],[data-event],[data-reset-member]');if(!b)return;
@@ -148,7 +148,14 @@
     const x=await api('password-reset','POST',{memberId:b.dataset.resetMember,identityConfirmed:true});window.prompt('Link privado, válido por 30 minutos e de uso único. Copie e entregue somente ao associado verificado:',x.url);return;
    }else if(b.dataset.member){
     const status=b.dataset.status;if(!window.confirm(status==='active'?'Confirma a identidade deste associado e aprova o acesso?':'Deseja bloquear o acesso?'))return;
-    await api('member','POST',{memberId:b.dataset.member,status});
+    let quotaCount;
+    if(status==='active'){
+     const raw=window.prompt('Confirme a quantidade de cotas do associado (1 a 100):',String(suggestedQuotas(b.dataset.member)));
+     if(raw===null)return;
+     if(!/^\d{1,3}$/.test(raw.trim())||Number(raw)<1||Number(raw)>100)throw Error('Informe uma quantidade inteira de 1 a 100 cotas.');
+     quotaCount=Number(raw);
+    }
+    await api('member','POST',{memberId:b.dataset.member,status,quotaCount});
    }else if(b.dataset.receipt){
     const decision=b.dataset.decision,notes=document.querySelector('[data-note="'+b.dataset.receipt+'"]')?.value.trim()||'';
     if(notes.length<8)throw Error('Descreva a conferência com pelo menos 8 caracteres.');

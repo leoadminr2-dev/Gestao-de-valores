@@ -30,7 +30,7 @@
  $('showRegister').onclick=()=>authMode('register');
  api('ready').then(r=>{if(r.ready&&(r.registrationOpen||invite)){$('showRegister').disabled=false;if(invite){authMode('register');tell('Convite individual: preencha seus dados e crie sua senha para ativar o acesso.');}}else{$('showRegister').textContent='Cadastros em breve';}}).catch(()=>{$('showRegister').textContent='Cadastros em breve';});
  $('registerForm').onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;try{
-  const result=await api('register','POST',{invite,fullName:$('fullName').value,cpf:$('cpf').value,phone:$('phone').value,address:$('address').value,reference:$('regReference').value,pixType:$('regPixType').value,pixKey:$('regPixKey').value,password:$('password').value});
+  const result=await api('register','POST',{invite,fullName:$('fullName').value,cpf:$('cpf').value,phone:$('phone').value,address:$('address').value,reference:$('regReference').value,quotaCount:$('regQuotaCount').value,pixType:$('regPixType').value,pixKey:$('regPixKey').value,password:$('password').value});
   $('registerForm').reset();authMode('login');invite='';tell(result.active?'Acesso ativado! Entre com seu CPF e a senha que acabou de criar.':'Cadastro recebido! Aguarde a aprovação dos responsáveis antes de entrar.');
  }catch(err){tell(err.message,true);}finally{btn.disabled=false;}};
  $('profileForm').onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;try{await api('me/profile','POST',{fullName:$('profileName').value,address:$('profileAddress').value,phone:$('profilePhone').value,reference:$('profileReference').value,pixType:$('profilePixType').value,pixKey:$('profilePixKey').value});await load();tab('profile');tell('Cadastro atualizado com sucesso.');}catch(err){tell(err.message,true);}finally{btn.disabled=false;}};
@@ -233,7 +233,7 @@
  async function load(){
   data=await api('me');$('loginArea').hidden=true;$('app').style.display='block';
   $('memberName').textContent=data.member.name.split(' ')[0];$('cpfLast4').textContent=data.member.cpfLast4;
-  $('profileName').value=data.member.name;$('profileCpf').textContent=data.member.cpfLast4;$('profilePhone').value=data.member.phone;$('profileAddress').value=data.member.address;$('profileReference').value=data.member.reference||'';$('profilePixType').value=data.member.pixType||'';$('profilePixKey').value=data.member.pixKey||'';
+  $('profileName').value=data.member.name;$('profileCpf').textContent=data.member.cpfLast4;$('profilePhone').value=data.member.phone;$('profileAddress').value=data.member.address;$('profileReference').value=data.member.reference||'';$('profileQuotaCount').value=data.member.quotaCount??'A confirmar';$('profilePixType').value=data.member.pixType||'';$('profilePixKey').value=data.member.pixKey||'';
   payments();events();
  }
  if(!resetToken)load().catch(()=>{});})();
