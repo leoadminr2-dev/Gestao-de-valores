@@ -87,7 +87,8 @@
  function previewContribution(){
   const rows=contributionLines(),ready=rows.every(x=>x.configured),total=rows.reduce((s,x)=>s+x.amountCents,0);
   $('contributionPreview').textContent=!$('contributionMonth').value?'Selecione o mês para calcular.':!ready?'Confirme as cotas com a administração.':rows.map(x=>x.category+': '+brl(x.amountCents)).join(' • ')+' • Total: '+brl(total);
-  $('addContribution').disabled=!ready||!total||!$('paidOn').value;
+  const pending=(data?.finance?.calendar||[]).find(r=>r.month===$('contributionMonth').value)?.status==='Em conferência';if(pending)$('contributionPreview').textContent='Já existe comprovante para este mês em conferência.';
+  $('addContribution').disabled=!ready||!total||!$('paidOn').value||pending;
  }
  $('contributionMonth').onchange=previewContribution;
  $('paidOn').addEventListener('change',()=>{let removed=false;for(const el of allocations()){if([...contributionCategories,'Juros por atraso'].includes(el.querySelector('.cat').value)){el.remove();removed=true;}}if(removed){$('amount').value='';tell('Data alterada. Adicione novamente os meses para recalcular os juros por atraso.');paymentSummary();}previewContribution();});
@@ -108,6 +109,14 @@
  $('ledgerFilter').innerHTML='<option value="">Todas as categorias</option>'+groups.map(g=>'<option value="'+esc(g.id)+'">'+esc(g.title)+'</option>').join('')+'<option value="outros">Outros (anteriores)</option>';
  function renderLedger(){const filter=$('ledgerFilter').value,g=groups.find(x=>x.id===filter);const lines=(data?.ledger||[]).filter(l=>!filter||(g?g.cats.includes(l.category):l.category==='Outros'));$('ledgerRows').innerHTML=lines.map(l=>'<tr><td>'+esc(new Date(l.created_at).toLocaleDateString('pt-BR'))+'</td><td>'+esc(l.category)+'</td><td>'+esc([l.competence,l.event_name].filter(Boolean).join(' • ')||'—')+'</td><td>'+brl(l.amount_cents)+'</td></tr>').join('')||'<tr><td colspan="4">Nenhum lançamento confirmado nesta categoria.</td></tr>';}
  $('ledgerFilter').onchange=renderLedger;
+ function renderMyCalendar(){
+  const f=data?.finance||{},rows=f.calendar||[],tot=f.calendarTotals||{},month=f.today?.slice(0,7),current=rows.find(r=>r.month===month),q=data?.member?.quotaCount;
+  $('myCalendarTotals').innerHTML=[['Cotas',q??'A confirmar'],['Previsto anual',brl(tot.expected)],['Contribuições conferidas',brl(tot.paid)],['Saldo base em aberto',brl(tot.balance)],['Em conferência',brl(tot.pending)],['Juros por atraso estimados',brl(tot.lateFee)]].map(([k,v])=>'<div class="stat">'+esc(k)+'<strong>'+esc(v)+'</strong></div>').join('');
+  let notice=!q?'A administração precisa confirmar suas cotas.':!current?'Vencimento de janeiro a novembro, todo dia 15.':current.status==='Em conferência'?'Seu comprovante está em conferência. Aguarde a análise.':current.status==='Pago'?'O pagamento deste mês está confirmado.':current.status==='Em atraso'?'Existe saldo em atraso. Confira o valor atualizado antes de depositar.':'Seu pagamento vence dia 15. Após essa data, acréscimo de 10%.';
+  $('myPaymentNotice').textContent=notice;
+  const root=$('myCalendarRows');root.innerHTML=rows.length?'<div class="scroller"><table><thead><tr><th>Mês</th><th>Mensalidade</th><th>Juros</th><th>Confirmado</th><th>A pagar</th><th>Situação</th><th></th></tr></thead><tbody>'+rows.map(r=>'<tr><td>'+esc(r.month)+'</td><td>'+brl(r.monthly)+'</td><td>'+brl(r.interest)+'</td><td>'+brl(r.paid)+'</td><td>'+brl(r.status==='Em atraso'?r.totalDue:r.balance)+'</td><td>'+esc(r.status)+'</td><td>'+(!r.balance||['Em conferência','Incompleto'].includes(r.status)?'—':'<button type="button" class="secondary" data-pay-month="'+esc(r.month)+'">Informar</button>')+'</td></tr>').join('')+'</tbody></table></div>':'<p class="help">O calendário será gerado ao confirmar suas cotas.</p>';
+ }
+ $('myCalendarRows').onclick=e=>{const b=e.target.closest('[data-pay-month]');if(!b)return;$('contributionMonth').value=b.dataset.payMonth;tab('submit');previewContribution();$('paidOn').focus();};
  function renderCategories(){
   const entries=(data?.receipts||[]).flatMap(r=>(r.allocations||[]).map(a=>({...a,status:r.status,paidOn:r.paid_on})));
   const sums=(g,status)=>(data?.categoryTotals||[]).filter(a=>g.cats.includes(a.category)&&a.status===status).reduce((n,a)=>n+Number(a.total||0),0);
@@ -262,6 +271,6 @@
   data=await api('me');$('loginArea').hidden=true;$('app').style.display='block';
   $('memberName').textContent=data.member.name.split(' ')[0];$('cpfLast4').textContent=data.member.cpfLast4;
   $('profileName').value=data.member.name;$('profileCpf').textContent=data.member.cpfLast4;$('profilePhone').value=data.member.phone;$('profileAddress').value=data.member.address;$('profileReference').value=data.member.reference||'';$('profileQuotaCount').value=data.member.quotaCount??'A confirmar';$('profilePixType').value=data.member.pixType||'';$('profilePixKey').value=data.member.pixKey||'';
-  previewContribution();payments();events();
+  previewContribution();renderMyCalendar();payments();events();
  }
  if(!resetToken)load().catch(()=>{});})();

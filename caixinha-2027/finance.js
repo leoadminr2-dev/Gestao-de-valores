@@ -21,12 +21,36 @@ async function audit(db,entity,id,action,actor,details={}){
 }
 async function memberLock(db,id){const q=await db.query('SELECT id,status FROM cx27.members WHERE id=$1 FOR UPDATE',[id]);if(!q.rowCount)throw fail('Associado não encontrado.',404);return q.rows[0];}
 async function transaction(pool,fn){const db=await pool.connect();try{await db.query('BEGIN');const result=await fn(db);await db.query('COMMIT');return result;}catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}}
+// Calendar by competence; pending receipts do not count as cash or confirmed payments.
+function contributionCalendar(obligations,pending,asOf){
+ const by=new Map();
+ for(const o of obligations){
+  const key=o.member_id+'|'+o.competence;
+  if(!by.has(key))by.set(key,{memberId:o.member_id,month:o.competence,due:o.due_on,quotas:Number(o.quota_count),monthly:0,interest:0,paid:0,pending:0,parts:0});
+  const x=by.get(key);x.parts++;
+  if(o.category==='Mensalidade')x.monthly+=Number(o.amount_cents);else if(o.category==='Juros de mensalidade')x.interest+=Number(o.amount_cents);
+  x.paid+=Number(o.paid_cents);
+ }
+ for(const p of pending){const x=by.get(p.member_id+'|'+p.competence);if(x)x.pending+=Number(p.amount_cents);}
+ return [...by.values()].sort((a,b)=>a.month.localeCompare(b.month)||a.memberId.localeCompare(b.memberId)).map(x=>{
+  const expected=x.monthly+x.interest,balance=Math.max(0,expected-x.paid),late=x.due<asOf&&balance>0,fee=late?Math.round(balance/10):0;
+  const status=x.parts!==2?'Incompleto':!balance?'Pago':x.pending>0?'Em conferência':late?'Em atraso':'A vencer';
+  return {...x,expected,balance,lateFee:fee,totalDue:balance+fee,status};
+ });
+}
+function calendarTotals(rows){
+ const sum=k=>rows.reduce((s,r)=>s+Number(r[k]||0),0);
+ const late=rows.filter(r=>r.status==='Em atraso');
+ return {expected:sum('expected'),paid:sum('paid'),balance:sum('balance'),pending:sum('pending'),lateFee:late.reduce((s,r)=>s+r.lateFee,0),overdue:late.reduce((s,r)=>s+r.balance,0),overdueMembers:new Set(late.map(r=>r.memberId)).size,overdueMonths:late.length,paidMonths:rows.filter(r=>r.status==='Pago').length,reviewMonths:rows.filter(r=>r.status==='Em conferência').length};
+}
 async function getFinance(db,id=null){
  const filter=id?[id]:[];
  const q=await db.query("SELECT o.member_id,o.competence,o.category,o.amount_cents,o.due_on::text,o.quota_count,COALESCE(p.paid,0)::text AS paid_cents FROM cx27.monthly_obligations o LEFT JOIN LATERAL (SELECT sum(amount_cents) paid FROM cx27.ledger WHERE member_id=o.member_id AND category=o.category AND competence=o.competence) p ON true "+(id?'WHERE o.member_id=$1 ':'')+"ORDER BY o.competence,o.category",filter);
  const l=await db.query("SELECT l.id,l.member_id,l.issued_on::text,l.principal_cents,l.monthly_rate_bps,l.due_on::text,COALESCE(p.principal_paid,0)::text AS principal_paid,COALESCE(p.interest_paid,0)::text AS interest_paid FROM cx27.loans l LEFT JOIN LATERAL (SELECT sum(amount_cents) FILTER(WHERE category='Pagamento de empréstimo') principal_paid,sum(amount_cents) FILTER(WHERE category='Juros de empréstimo') interest_paid FROM cx27.ledger WHERE loan_id=l.id) p ON true "+(id?'WHERE l.member_id=$1 ':'')+"ORDER BY l.issued_on,l.id",filter);
  const i=await db.query("SELECT i.loan_id,i.competence,i.amount_cents,COALESCE(p.paid,0)::text AS paid_cents FROM cx27.loan_interest_due i JOIN cx27.loans l ON l.id=i.loan_id LEFT JOIN LATERAL (SELECT sum(amount_cents) paid FROM cx27.ledger WHERE loan_id=i.loan_id AND category='Juros de empréstimo' AND competence=i.competence) p ON true "+(id?'WHERE l.member_id=$1 ':'')+"ORDER BY i.competence",filter);
- return {obligations:q.rows,loans:l.rows,interest:i.rows,today:today()};
+ const pending=(await db.query("SELECT r.member_id,a->>'competence' AS competence,sum((a->>'amountCents')::bigint)::text AS amount_cents FROM cx27.receipts r CROSS JOIN LATERAL jsonb_array_elements(r.allocations) a WHERE r.status='pending' AND a->>'category' IN ('Mensalidade','Juros de mensalidade') "+(id?'AND r.member_id=$1 ':'')+"GROUP BY r.member_id,a->>'competence'",filter)).rows;
+ const asOf=today(),calendar=contributionCalendar(q.rows,pending,asOf);
+ return {obligations:q.rows,loans:l.rows,interest:i.rows,today:asOf,calendar,calendarTotals:calendarTotals(calendar)};
 }
 async function dashboard(db){
  const finance=await getFinance(db);
@@ -96,6 +120,28 @@ function lateAmount(balance,competence,paidOn){
  if(!MONTH.test(competence)||competence==='2027-12'||!dateOK(paidOn))throw fail('Data ou competência inválida.');
  return paidOn>competence+'-15'?Math.round(balance/10):0;
 }
+function validateContributionSubmission(obligations,allocations,paidOn){
+ for(const category of CONTRIBUTIONS){
+  const months=new Set(allocations.filter(x=>x.category===category).map(x=>x.competence));
+  for(const month of months){
+   const row=obligations.find(x=>x.category===category&&x.competence===month);
+   if(!row)throw fail('Confirme as cotas com a administração antes de informar '+month+'.',409);
+   const total=allocations.filter(x=>x.category===category&&x.competence===month).reduce((s,x)=>s+x.amountCents,0);
+   if(total>Number(row.amount_cents)-Number(row.paid_cents))throw fail('Pagamento supera a obrigação em aberto.',409);
+  }
+ }
+ validateLatePayment(obligations,allocations,paidOn);
+}
+async function validateNewReceipt(db,id,r,excludeId=null){
+ const member=await memberLock(db,id);
+ if(member.status!=='active')throw fail('Cadastro não está ativo.',403);
+ const months=[...new Set(r.allocations.filter(x=>CONTRIBUTIONS.includes(x.category)||x.category===LATE_CATEGORY).map(x=>x.competence))];
+ if(!months.length)return;
+ const finance=await getFinance(db,id);
+ validateContributionSubmission(finance.obligations,r.allocations,r.paidOn);
+ const clash=await db.query("SELECT 1 FROM cx27.receipts r CROSS JOIN LATERAL jsonb_array_elements(r.allocations) a WHERE r.member_id=$1 AND r.status='pending' AND ($3::uuid IS NULL OR r.id<>$3::uuid) AND a->>'category' IN ('Mensalidade','Juros de mensalidade','Juros por atraso') AND a->>'competence'=ANY($2::text[]) LIMIT 1",[id,months,excludeId]);
+ if(clash.rowCount)throw fail('Já existe comprovante aguardando conferência para um dos meses. Aguarde a análise antes de enviar outro.',409);
+}
 function validateLatePayment(obligations,allocations,paidOn){
  const months=new Set(allocations.filter(x=>CONTRIBUTIONS.includes(x.category)||x.category===LATE_CATEGORY).map(x=>x.competence));
  for(const month of months){
@@ -105,6 +151,7 @@ function validateLatePayment(obligations,allocations,paidOn){
   const base=lines.filter(x=>CONTRIBUTIONS.includes(x.category)).reduce((s,x)=>s+x.amountCents,0);
   if(!base){if(fee)throw fail('Juros por atraso devem acompanhar a mensalidade.',409);continue;}
   const balance=rows.reduce((s,x)=>s+Math.max(0,Number(x.amount_cents)-Number(x.paid_cents)),0);
+  if(!rows.length)throw fail('Mensalidade não configurada para '+month+'.',409);
   const expected=lateAmount(balance,month,paidOn);
   if(expected&&base!==balance)throw fail('Pagamento em atraso deve quitar o saldo da mensalidade e dos juros do mês.',409);
   if(fee!==expected)throw fail('Juros por atraso de '+month+': confira o acréscimo único de 10% sobre o saldo em aberto.',409);
@@ -136,4 +183,4 @@ async function validateApproval(db,r){
  validateLatePayment(finance.obligations,r.allocations,String(r.paid_on).slice(0,10));
  for(const [id,amount] of principalByLoan){const l=finance.loans.find(x=>x.id===id);if(amount>Number(l.principal_cents)-Number(l.principal_paid))throw fail('Devolução supera o saldo devedor.',409);}
 }
-module.exports={LOAN_RATE_BPS,lateAmount,validateLatePayment,contributionAmount,syncContributions,ID,MONTH,LOAN_CATEGORIES,bankReference,cents,today,audit,transaction,memberLock,getFinance,dashboard,setObligations,issueLoan,setLoanInterest,validateApproval};
+module.exports={contributionCalendar,calendarTotals,validateContributionSubmission,validateNewReceipt,LOAN_RATE_BPS,lateAmount,validateLatePayment,contributionAmount,syncContributions,ID,MONTH,LOAN_CATEGORIES,bankReference,cents,today,audit,transaction,memberLock,getFinance,dashboard,setObligations,issueLoan,setLoanInterest,validateApproval};

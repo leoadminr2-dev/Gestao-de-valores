@@ -103,14 +103,34 @@
  }
  $('obMember').onchange=()=>{$('obQuotas').value=(state?.members||[]).find(m=>m.id===$('obMember').value)?.quota_count??'';};
  function fillSelect(id,rows){const el=$(id),previous=el.value;el.innerHTML='<option value="">Selecione</option>'+rows.map(([id,label])=>'<option value="'+esc(id)+'">'+esc(label)+'</option>').join('');if(rows.some(r=>r[0]===previous))el.value=previous;}
+ function collectionRows(){
+  const month=$('financePeriod').value,status=$('collectionStatus').value,term=$('collectionSearch').value.trim().toLocaleLowerCase('pt-BR');
+  return (finance?.calendar||[]).filter(r=>(!month||r.month===month)&&(!status||r.status===status)&&name(r.memberId).toLocaleLowerCase('pt-BR').includes(term));
+ }
+ function renderCollections(){
+  if(!finance)return;
+  const month=$('financePeriod').value,rows=(finance.calendar||[]).filter(r=>!month||r.month===month),late=rows.filter(r=>r.status==='Em atraso');
+  const expected=sum(rows,'expected'),paid=sum(rows,'paid'),confirmed=(state?.members||[]).filter(m=>m.status==='active'&&m.quota_count!=null);
+  $('collectionTotals').innerHTML=cards([['Cotas confirmadas',String(sum(confirmed,'quota_count'))],['Arrecadação prevista',brl(expected)],['Contribuições quitadas / parciais',brl(paid)],['Em aberto (base)',brl(sum(rows,'balance'))],['Em conferência (informado)',brl(sum(rows,'pending'))],['Associados em atraso',String(new Set(late.map(r=>r.memberId)).size)],['Base vencida sem conferência',brl(sum(late,'balance'))],['Acréscimo de atraso estimado',brl(sum(late,'lateFee'))],['Arrecadação da previsão',expected?(paid/expected*100).toFixed(1).replace('.',',')+'%':'Sem previsão']]);
+  const filtered=collectionRows();$('collectionRows').innerHTML=filtered.length?table(['Associado','Mês','Cotas','Vencimento','Previsto','Confirmado','Em conferência','Saldo base','Acréscimo estimado','Situação'],filtered.map(r=>[name(r.memberId),r.month,r.quotas,r.due,brl(r.expected),brl(r.paid),brl(r.pending),brl(r.balance),r.status==='Em atraso'?brl(r.lateFee):'—',r.status])):'<p class="muted">Nenhum registro para este filtro. Confirme as cotas dos associados para gerar o calendário.</p>';
+ }
+ $('collectionStatus').onchange=renderCollections;$('collectionSearch').oninput=renderCollections;
+ $('exportCollections').onclick=()=>{
+  const rows=collectionRows();if(!rows.length)return tell('Nenhum registro para exportar.',true);
+  const cell=v=>{let s=String(v??'');if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
+  const lines=[['Associado','Competência','Cotas','Vencimento','Previsto (R$)','Confirmado (R$)','Em conferência (R$)','Saldo base (R$)','Acréscimo estimado (R$)','Situação'],...rows.map(r=>[name(r.memberId),r.month,r.quotas,r.due,...[r.expected,r.paid,r.pending,r.balance,r.status==='Em atraso'?r.lateFee:0].map(v=>(v/100).toFixed(2).replace('.',',')),r.status])];
+  const url=URL.createObjectURL(new Blob(['\uFEFF'+lines.map(row=>row.map(cell).join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='caixinha-2027-controle.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ };
  function period(){
   if(!finance)return;const m=$('financePeriod').value,rows=m?finance.months.filter(x=>x.month===m):finance.categories,loans=m?finance.loans.filter(x=>x.issued_on.startsWith(m)):finance.loans;
   const received=sum(rows,'total'),issued=sum(loans,'principal_cents');$('financePeriodTotals').innerHTML=cards([['Entradas conferidas',brl(received)],['Empréstimos concedidos',brl(issued)],['Entradas menos concessões',brl(received-issued)]]);
+  renderCollections();
   const by=new Map();for(const r of rows)by.set(r.category,(by.get(r.category)||0)+Number(r.total));$('financeBreakdown').innerHTML=table(['Categoria','Entradas'],['Mensalidade','Juros de mensalidade','Juros por atraso','Rifa','Evento','Pagamento de empréstimo','Juros de empréstimo','Outros'].map(k=>[k,brl(by.get(k)||0)]));
  }
  async function refreshFinance(){
   finance=await api('finance');const f=finance;
   $('financeTotals').innerHTML=cards([['Recebimentos reais',brl(f.totals.received)],['Principal concedido',brl(f.totals.issued)],['Principal em aberto',brl(sum(f.loans,'principal_cents')-sum(f.loans,'principal_paid'))],['Juros registrados em aberto',brl(sum(f.interest,'amount_cents')-sum(f.interest,'paid_cents'))],['Obrigações em aberto',brl(sum(f.obligations,'amount_cents')-sum(f.obligations,'paid_cents'))],['Comprovantes pendentes',String(f.totals.pending)+' • '+brl(f.totals.pending_cents)]]);
+  const confirmed=(state.members||[]).filter(m=>m.status==='active'&&m.quota_count!=null),q=sum(confirmed,'quota_count');const categories=new Map(f.categories.map(c=>[c.category,Number(c.total)]));const capital=categories.get('Mensalidade')||0;const interest=['Juros de mensalidade','Juros por atraso','Juros de empréstimo'].reduce((s,k)=>s+(categories.get(k)||0),0);$('closingPreview').innerHTML=cards([['Capital contribuído',brl(capital)],['Juros recebidos',brl(interest)],['Rifas e eventos (receita bruta)',brl((categories.get('Rifa')||0)+(categories.get('Evento')||0))],['Cotas confirmadas',String(q)],['Principal ainda emprestado',brl(sum(f.loans,'principal_cents')-sum(f.loans,'principal_paid'))]]);
   const members=(state.members||[]).filter(m=>m.status==='active').map(m=>[m.id,m.full_name]);fillSelect('obMember',members);$('obMember').onchange();fillSelect('loanMember',members);
   fillSelect('interestLoan',f.loans.map(l=>[l.id,name(l.member_id)+' • '+l.issued_on+' • '+brl(l.principal_cents)]));
   $('obligationList').innerHTML='<h3>Obrigações configuradas</h3>'+table(['Associado','Mês','Tipo','Cotas','Vencimento','Devido','Pago','Em aberto'],f.obligations.map(o=>[name(o.member_id),o.competence,o.category,o.quota_count,o.due_on,brl(o.amount_cents),brl(o.paid_cents),brl(Number(o.amount_cents)-Number(o.paid_cents))]));

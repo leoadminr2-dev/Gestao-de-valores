@@ -387,11 +387,11 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       const b=await bodyJson(req), id=String(b.receiptId||'');
       if(!ID_RE.test(id))throw fail('Comprovante inválido.');
       const r=parseReceipt(b,false);
-      fin.validateLatePayment((await fin.getFinance(database(),m.id)).obligations,r.allocations,r.paidOn);
       for(const line of r.allocations){if(fin.LOAN_CATEGORIES.includes(line.category)&&!line.loanId)throw fail('Selecione o empréstimo correspondente.');if(line.loanId){const q=await database().query('SELECT id FROM cx27.loans WHERE id=$1 AND member_id=$2',[line.loanId,m.id]);if(!q.rowCount)throw fail('Empréstimo inválido.');}}
       await fin.transaction(database(),async db=>{
         const before=(await db.query("SELECT id,paid_on,amount_cents,allocations,notes,review_notes,reviewed_by,reviewed_at FROM cx27.receipts WHERE id=$1 AND member_id=$2 AND status='rejected' FOR UPDATE",[id,m.id])).rows[0];
         if(!before)throw fail('Somente comprovantes rejeitados podem ser corrigidos pelo titular.',409);
+        await fin.validateNewReceipt(db,m.id,r,id);
         await db.query("UPDATE cx27.receipts SET paid_on=$3,amount_cents=$4,allocations=$5::jsonb,notes=$6,status='pending',review_notes=NULL,reviewed_by=NULL,reviewed_at=NULL WHERE id=$1 AND member_id=$2",[id,m.id,r.paidOn,r.cents,JSON.stringify(r.allocations),r.notes]);
         await fin.audit(db,'receipt',id,'resubmit',m.id,{before,after:{paidOn:r.paidOn,amountCents:r.cents,allocations:r.allocations,notes:r.notes}});
       });
@@ -400,14 +400,15 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
     if(p==='/api/2027/receipt'&&req.method==='POST'){
       rate(req,'receipt',10);const r=parseReceipt(await bodyJson(req));
       const db=database();
-      fin.validateLatePayment((await fin.getFinance(db,m.id)).obligations,r.allocations,r.paidOn);
       for(const line of r.allocations){if(fin.LOAN_CATEGORIES.includes(line.category)&&!line.loanId)throw fail('Selecione o empréstimo correspondente.');if(line.loanId){const q=await db.query('SELECT id FROM cx27.loans WHERE id=$1 AND member_id=$2',[line.loanId,m.id]);if(!q.rowCount)throw fail('Empréstimo inválido.');}}
       const count=await db.query("SELECT count(*)::integer AS total FROM cx27.receipts WHERE member_id=$1 AND submitted_at>now()-interval '30 days'",[m.id]);
       if(Number(count.rows[0].total)>=40)throw fail('Limite de envios atingido neste mês. Contate os responsáveis.',429);
       const size=await db.query("SELECT pg_total_relation_size('cx27.receipts')::bigint AS bytes");
       if(Number(size.rows[0].bytes)>180*1024*1024)throw fail('Limite seguro de armazenamento atingido.',507);
-      const q=await db.query('INSERT INTO cx27.receipts (member_id,paid_on,amount_cents,allocations,notes,mime,filename,file_bytes,file_sha256) VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9) RETURNING id,status',
-        [m.id,r.paidOn,r.cents,JSON.stringify(r.allocations),r.notes,r.mime,r.fileName,r.bytes,r.fileHash]);
+      const q=await fin.transaction(db,async tx=>{
+        await fin.validateNewReceipt(tx,m.id,r);
+        return tx.query('INSERT INTO cx27.receipts (member_id,paid_on,amount_cents,allocations,notes,mime,filename,file_bytes,file_sha256) VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9) RETURNING id,status',[m.id,r.paidOn,r.cents,JSON.stringify(r.allocations),r.notes,r.mime,r.fileName,r.bytes,r.fileHash]);
+      });
       push.kick();respond(res,201,{success:true,id:q.rows[0].id,status:'pending',message:'Comprovante recebido para conferência. O saldo oficial ainda não mudou.'});return;
     }
     if(p==='/api/2027/numbers'&&req.method==='POST'){
