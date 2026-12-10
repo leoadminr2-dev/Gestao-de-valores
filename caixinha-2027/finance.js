@@ -2,6 +2,8 @@
 const ID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const MONTH=/^2027-(0[1-9]|1[0-2])$/;
 const CONTRIBUTIONS=['Mensalidade','Juros de mensalidade'];
+const LATE_CATEGORY='Juros por atraso';
+const LOAN_RATE_BPS=2000;
 const LOAN_CATEGORIES=['Pagamento de empréstimo','Juros de empréstimo'];
 function fail(message,status=400){return Object.assign(new Error(message),{status});}
 function bankReference(value){
@@ -45,11 +47,11 @@ async function syncContributions(db,id,q,actor){
  for(let m=1;m<=11;m++){
   const competence='2027-'+String(m).padStart(2,'0');
   if(protectedMonths.has(competence))continue;
-  const due=competence+'-'+String(new Date(Date.UTC(2027,m,0)).getUTCDate()).padStart(2,'0');
+  const due=competence+'-15';
   for(const category of CONTRIBUTIONS){
    const old=existing.find(x=>x.competence===competence&&x.category===category),amount=contributionAmount(competence,category,q);
-   if(old&&Number(old.amount_cents)===amount&&Number(old.quota_count)===q)continue;
-   await db.query('INSERT INTO cx27.monthly_obligations(member_id,competence,category,amount_cents,due_on,quota_count,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(member_id,competence,category) DO UPDATE SET amount_cents=EXCLUDED.amount_cents,quota_count=EXCLUDED.quota_count,updated_by=EXCLUDED.updated_by,updated_at=now()',[id,competence,category,amount,old?.due_on||due,q,actor]);
+   if(old&&Number(old.amount_cents)===amount&&Number(old.quota_count)===q&&old.due_on===due)continue;
+   await db.query('INSERT INTO cx27.monthly_obligations(member_id,competence,category,amount_cents,due_on,quota_count,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(member_id,competence,category) DO UPDATE SET amount_cents=EXCLUDED.amount_cents,quota_count=EXCLUDED.quota_count,due_on=EXCLUDED.due_on,updated_by=EXCLUDED.updated_by,updated_at=now()',[id,competence,category,amount,due,q,actor]);
    changed++;
   }
  }
@@ -59,7 +61,7 @@ async function setObligations(pool,b,actor){
  if(!ID.test(String(b.memberId||'')))throw fail('Associado inválido.');
  const q=Number(b.quotaCount);if(!Number.isInteger(q)||q<1||q>100)throw fail('Quantidade de cotas inválida.');
  if(!Array.isArray(b.items)||!b.items.length||b.items.length>22)throw fail('Informe de 1 a 22 obrigações.');
- const items=b.items.map(i=>{if(!MONTH.test(i.competence)||i.competence==='2027-12'||!CONTRIBUTIONS.includes(i.category)||!dateOK(i.dueOn)||!i.dueOn.startsWith(i.competence))throw fail('Competência ou vencimento inválido.');return {...i,amountCents:contributionAmount(i.competence,i.category,q)};});
+ const items=b.items.map(i=>{if(!MONTH.test(i.competence)||i.competence==='2027-12'||!CONTRIBUTIONS.includes(i.category)||!dateOK(i.dueOn)||!i.dueOn.startsWith(i.competence))throw fail('Competência ou vencimento inválido.');return {...i,dueOn:i.competence+'-15',amountCents:contributionAmount(i.competence,i.category,q)};});
  if(new Set(items.map(i=>i.category+i.competence)).size!==items.length)throw fail('Competências duplicadas.');
  return transaction(pool,async db=>{const member=await memberLock(db,b.memberId);const stored=(await db.query('SELECT quota_count FROM cx27.members WHERE id=$1',[b.memberId])).rows[0].quota_count;if(member.status!=='active'||stored!==q)throw fail('Confirme a quantidade de cotas no cadastro antes de configurar mensalidades.',409);for(const i of items){
  const paid=Number((await db.query('SELECT COALESCE(sum(amount_cents),0) AS paid FROM cx27.ledger WHERE member_id=$1 AND category=$2 AND competence=$3',[b.memberId,i.category,i.competence])).rows[0].paid);
@@ -73,7 +75,7 @@ async function setObligations(pool,b,actor){
 }
 async function issueLoan(pool,b,actor){
  if(!ID.test(String(b.memberId||''))||!dateOK(b.issuedOn)||b.issuedOn>today()||!dateOK(b.dueOn)||b.dueOn<b.issuedOn)throw fail('Informe datas válidas e um desembolso já realizado.');
- const principal=cents(b.principalCents),rate=b.monthlyRateBps,ref=bankReference(b.bankReference),notes=String(b.notes||'').trim();
+ const principal=cents(b.principalCents),rate=LOAN_RATE_BPS,ref=bankReference(b.bankReference),notes=String(b.notes||'').trim();
  if(!Number.isInteger(rate)||rate<0||rate>10000||notes.length<8||notes.length>800)throw fail('Informe a taxa contratada e a justificativa (8 a 800 caracteres).');
  return transaction(pool,async db=>{const m=await memberLock(db,b.memberId);if(m.status!=='active')throw fail('Associado não está ativo.',409);
  const x=await db.query('INSERT INTO cx27.loans(member_id,issued_on,principal_cents,monthly_rate_bps,due_on,bank_reference,notes,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id',[b.memberId,b.issuedOn,principal,rate,b.dueOn,ref,notes,actor]);
@@ -89,6 +91,24 @@ async function setLoanInterest(pool,b,actor){
  const before=(await db.query('SELECT amount_cents FROM cx27.loan_interest_due WHERE loan_id=$1 AND competence=$2',[b.loanId,b.competence])).rows[0]||null;
  await db.query('INSERT INTO cx27.loan_interest_due(loan_id,competence,amount_cents,updated_by) VALUES($1,$2,$3,$4) ON CONFLICT(loan_id,competence) DO UPDATE SET amount_cents=EXCLUDED.amount_cents,updated_by=EXCLUDED.updated_by,updated_at=now()',[b.loanId,b.competence,amount,actor]);
  await audit(db,'loan',b.loanId,'interest-set',actor,{competence:b.competence,before,amountCents:amount});return {success:true};});
+}
+function lateAmount(balance,competence,paidOn){
+ if(!MONTH.test(competence)||competence==='2027-12'||!dateOK(paidOn))throw fail('Data ou competência inválida.');
+ return paidOn>competence+'-15'?Math.round(balance/10):0;
+}
+function validateLatePayment(obligations,allocations,paidOn){
+ const months=new Set(allocations.filter(x=>CONTRIBUTIONS.includes(x.category)||x.category===LATE_CATEGORY).map(x=>x.competence));
+ for(const month of months){
+  const rows=obligations.filter(x=>x.competence===month&&CONTRIBUTIONS.includes(x.category));
+  const lines=allocations.filter(x=>x.competence===month);
+  const fee=lines.filter(x=>x.category===LATE_CATEGORY).reduce((s,x)=>s+x.amountCents,0);
+  const base=lines.filter(x=>CONTRIBUTIONS.includes(x.category)).reduce((s,x)=>s+x.amountCents,0);
+  if(!base){if(fee)throw fail('Juros por atraso devem acompanhar a mensalidade.',409);continue;}
+  const balance=rows.reduce((s,x)=>s+Math.max(0,Number(x.amount_cents)-Number(x.paid_cents)),0);
+  const expected=lateAmount(balance,month,paidOn);
+  if(expected&&base!==balance)throw fail('Pagamento em atraso deve quitar o saldo da mensalidade e dos juros do mês.',409);
+  if(fee!==expected)throw fail('Juros por atraso de '+month+': confira o acréscimo único de 10% sobre o saldo em aberto.',409);
+ }
 }
 async function validateApproval(db,r){
  await memberLock(db,r.member_id);
@@ -113,6 +133,7 @@ async function validateApproval(db,r){
  else {const i=finance.interest.find(x=>x.loan_id===loanId&&x.competence===month);if(!i||amount>Number(i.amount_cents)-Number(i.paid_cents))throw fail('Juros não configurados ou superiores ao valor em aberto.',409);}
  }
  }
+ validateLatePayment(finance.obligations,r.allocations,String(r.paid_on).slice(0,10));
  for(const [id,amount] of principalByLoan){const l=finance.loans.find(x=>x.id===id);if(amount>Number(l.principal_cents)-Number(l.principal_paid))throw fail('Devolução supera o saldo devedor.',409);}
 }
-module.exports={contributionAmount,syncContributions,ID,MONTH,LOAN_CATEGORIES,bankReference,cents,today,audit,transaction,memberLock,getFinance,dashboard,setObligations,issueLoan,setLoanInterest,validateApproval};
+module.exports={LOAN_RATE_BPS,lateAmount,validateLatePayment,contributionAmount,syncContributions,ID,MONTH,LOAN_CATEGORIES,bankReference,cents,today,audit,transaction,memberLock,getFinance,dashboard,setObligations,issueLoan,setLoanInterest,validateApproval};

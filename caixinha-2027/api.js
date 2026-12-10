@@ -5,7 +5,7 @@ const { randomBytes, createHash, createHmac, scryptSync, timingSafeEqual } = req
 const {vapid,validatedSubscription,send,createPush}=require('./push');
 const fin=require('./finance');
 const MAX_BYTES = 1024 * 1024;
-const CATEGORIES = new Set(['Mensalidade','Juros de mensalidade','Rifa','Evento','Pagamento de empréstimo','Juros de empréstimo','Outros']);
+const CATEGORIES = new Set(['Mensalidade','Juros de mensalidade','Juros por atraso','Rifa','Evento','Pagamento de empréstimo','Juros de empréstimo','Outros']);
 const ID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const DATE_RE = /^2027-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const MONTH_RE = /^2027-(0[1-9]|1[0-2])$/;
@@ -104,7 +104,7 @@ function parseReceipt(b, requireFile = true, today = fin.today()) {
     if(!a||typeof a!=='object')throw fail('Finalidade inválida.');
     const category=String(a.category||''), part=Number(a.amountCents), competence=String(a.competence||''), eventName=String(a.eventName||'').trim();
     if(!CATEGORIES.has(category)||!Number.isSafeInteger(part)||part<1)throw fail('Finalidade ou valor incorreto.');
-    if(['Mensalidade','Juros de mensalidade','Pagamento de empréstimo','Juros de empréstimo'].includes(category)&&!MONTH_RE.test(competence))throw fail('Informe o mês de competência de 2027.');
+    if(['Mensalidade','Juros de mensalidade','Juros por atraso','Pagamento de empréstimo','Juros de empréstimo'].includes(category)&&!MONTH_RE.test(competence))throw fail('Informe o mês de competência de 2027.');
     if((category==='Evento'&&!eventName)||(['Rifa','Evento'].includes(category)&&eventName.length>90))throw fail('Informe o nome do evento.');
     const loanId=fin.LOAN_CATEGORIES.includes(category)&&a.loanId?String(a.loanId):null;
     if(loanId&&!ID_RE.test(loanId))throw fail('Empréstimo inválido.');
@@ -387,6 +387,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       const b=await bodyJson(req), id=String(b.receiptId||'');
       if(!ID_RE.test(id))throw fail('Comprovante inválido.');
       const r=parseReceipt(b,false);
+      fin.validateLatePayment((await fin.getFinance(database(),m.id)).obligations,r.allocations,r.paidOn);
       for(const line of r.allocations){if(fin.LOAN_CATEGORIES.includes(line.category)&&!line.loanId)throw fail('Selecione o empréstimo correspondente.');if(line.loanId){const q=await database().query('SELECT id FROM cx27.loans WHERE id=$1 AND member_id=$2',[line.loanId,m.id]);if(!q.rowCount)throw fail('Empréstimo inválido.');}}
       await fin.transaction(database(),async db=>{
         const before=(await db.query("SELECT id,paid_on,amount_cents,allocations,notes,review_notes,reviewed_by,reviewed_at FROM cx27.receipts WHERE id=$1 AND member_id=$2 AND status='rejected' FOR UPDATE",[id,m.id])).rows[0];
@@ -399,6 +400,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
     if(p==='/api/2027/receipt'&&req.method==='POST'){
       rate(req,'receipt',10);const r=parseReceipt(await bodyJson(req));
       const db=database();
+      fin.validateLatePayment((await fin.getFinance(db,m.id)).obligations,r.allocations,r.paidOn);
       for(const line of r.allocations){if(fin.LOAN_CATEGORIES.includes(line.category)&&!line.loanId)throw fail('Selecione o empréstimo correspondente.');if(line.loanId){const q=await db.query('SELECT id FROM cx27.loans WHERE id=$1 AND member_id=$2',[line.loanId,m.id]);if(!q.rowCount)throw fail('Empréstimo inválido.');}}
       const count=await db.query("SELECT count(*)::integer AS total FROM cx27.receipts WHERE member_id=$1 AND submitted_at>now()-interval '30 days'",[m.id]);
       if(Number(count.rows[0].total)>=40)throw fail('Limite de envios atingido neste mês. Contate os responsáveis.',429);

@@ -6,6 +6,7 @@
  const groups=[
  {id:'mensalidade',title:'Mensalidade',cats:['Mensalidade'],sim:['monthly'],description:'Contribuições mensais por competência.'},
  {id:'juros-mensalidade',title:'Juros da mensalidade',cats:['Juros de mensalidade'],sim:['monthlyInterest'],description:'Valores informados para cada mês de referência.'},
+ {id:'atraso',title:'Juros por atraso',cats:['Juros por atraso'],sim:[],description:'Acréscimo único de 10% sobre o saldo mensal em aberto após o dia 15.'},
  {id:'eventos',title:'Rifas e eventos',cats:['Rifa','Evento'],sim:['raffle'],description:'Pagamentos de rifas e eventos. A reserva de números é feita na aba Eventos e rifas.'},
  {id:'emprestimo',title:'Empréstimo / devolução',cats:['Pagamento de empréstimo'],sim:['loanPrincipal'],description:'Devolução do principal do empréstimo. A concessão de um empréstimo não é um pagamento e depende da administração.'},
  {id:'juros-emprestimo',title:'Juros do empréstimo',cats:['Juros de empréstimo'],sim:['loanInterest'],description:'Pagamentos de juros do empréstimo, separados do principal.'}
@@ -67,25 +68,29 @@
   for(const l of data?.finance?.loans||[]){const option=document.createElement('option');option.value=l.id;option.textContent=l.issued_on+' • '+brl(l.principal_cents)+' • saldo '+brl(Number(l.principal_cents)-Number(l.principal_paid));loan.append(option);}loan.value=initial.loanId||'';
   cat.value=g.cats.includes(initial.category)?initial.category:g.cats[0];if(initial.amountCents)part.value=moneyInput(initial.amountCents);month.value=initial.competence||'';event.value=initial.eventName||'';
   root.querySelector('.typeField').hidden=g.cats.length===1;
-  function fields(){const isEvent=['Rifa','Evento'].includes(cat.value);root.querySelector('.eventField').hidden=!isEvent;event.required=cat.value==='Evento';month.required=['Mensalidade','Juros de mensalidade','Pagamento de empréstimo','Juros de empréstimo'].includes(cat.value);if(!isEvent)event.value='';const isLoan=['Pagamento de empréstimo','Juros de empréstimo'].includes(cat.value);root.querySelector('.loanField').hidden=!isLoan;loan.required=isLoan;if(!isLoan)loan.value='';}
+  function fields(){const isEvent=['Rifa','Evento'].includes(cat.value);root.querySelector('.eventField').hidden=!isEvent;event.required=cat.value==='Evento';month.required=['Mensalidade','Juros de mensalidade','Juros por atraso','Pagamento de empréstimo','Juros de empréstimo'].includes(cat.value);if(!isEvent)event.value='';const isLoan=['Pagamento de empréstimo','Juros de empréstimo'].includes(cat.value);root.querySelector('.loanField').hidden=!isLoan;loan.required=isLoan;if(!isLoan)loan.value='';}
   fields();cat.onchange=()=>{fields();paymentSummary();};root.addEventListener('input',paymentSummary);root.addEventListener('change',paymentSummary);
   root.querySelector('.remove').onclick=()=>{root.remove();paymentSummary();};root.querySelector('.more').onclick=()=>allocRow(g);
   $('allocationList').appendChild(root);paymentSummary();
  }
- $('paymentChoices').innerHTML=groups.filter(g=>!['mensalidade','juros-mensalidade'].includes(g.id)).map(g=>'<label class="payment-choice"><input type="checkbox" value="'+esc(g.id)+'"><span>'+esc(g.title)+'</span></label>').join('');
+ $('paymentChoices').innerHTML=groups.filter(g=>!['mensalidade','juros-mensalidade','atraso'].includes(g.id)).map(g=>'<label class="payment-choice"><input type="checkbox" value="'+esc(g.id)+'"><span>'+esc(g.title)+'</span></label>').join('');
  $('paymentChoices').onchange=e=>{const g=groups.find(x=>x.id===e.target.value);if(!g)return;if(e.target.checked){if(!allocations().some(r=>r.dataset.group===g.id))allocRow(g);}else{for(const r of allocations())if(r.dataset.group===g.id)r.remove();}paymentSummary();};
  const contributionCategories=['Mensalidade','Juros de mensalidade'];
  $('contributionMonth').innerHTML='<option value="">Selecione o mês</option>'+Array.from({length:11},(_,i)=>'<option value="2027-'+String(i+1).padStart(2,'0')+'">'+new Intl.DateTimeFormat('pt-BR',{month:'long',timeZone:'UTC'}).format(new Date(Date.UTC(2027,i,1)))+'</option>').join('');
  function contributionLines(){
   const month=$('contributionMonth').value;
-  return contributionCategories.map(category=>{const o=(data?.finance?.obligations||[]).find(x=>x.competence===month&&x.category===category);return {category,competence:month,amountCents:o?Math.max(0,Number(o.amount_cents)-Number(o.paid_cents)):0,configured:!!o};});
+  const rows=contributionCategories.map(category=>{const o=(data?.finance?.obligations||[]).find(x=>x.competence===month&&x.category===category);return {category,competence:month,amountCents:o?Math.max(0,Number(o.amount_cents)-Number(o.paid_cents)):0,configured:!!o};});
+  const paidOn=$('paidOn').value;
+  if(month&&paidOn&&paidOn>month+'-15')rows.push({category:'Juros por atraso',competence:month,amountCents:Math.round(rows.reduce((s,x)=>s+x.amountCents,0)/10),configured:rows.every(x=>x.configured)});
+  return rows;
  }
  function previewContribution(){
   const rows=contributionLines(),ready=rows.every(x=>x.configured),total=rows.reduce((s,x)=>s+x.amountCents,0);
   $('contributionPreview').textContent=!$('contributionMonth').value?'Selecione o mês para calcular.':!ready?'Confirme as cotas com a administração.':rows.map(x=>x.category+': '+brl(x.amountCents)).join(' • ')+' • Total: '+brl(total);
-  $('addContribution').disabled=!ready||!total;
+  $('addContribution').disabled=!ready||!total||!$('paidOn').value;
  }
  $('contributionMonth').onchange=previewContribution;
+ $('paidOn').addEventListener('change',()=>{let removed=false;for(const el of allocations()){if([...contributionCategories,'Juros por atraso'].includes(el.querySelector('.cat').value)){el.remove();removed=true;}}if(removed){$('amount').value='';tell('Data alterada. Adicione novamente os meses para recalcular os juros por atraso.');paymentSummary();}previewContribution();});
  $('addContribution').onclick=()=>{
   const rows=contributionLines().filter(x=>x.amountCents>0);
   if(!rows.length)return;
@@ -99,7 +104,7 @@
  previewContribution();
  $('amount').addEventListener('input',paymentSummary);
  function resetAllocations(){$('allocationList').replaceChildren();paymentSummary();}
- function openPayment(id){if(['mensalidade','juros-mensalidade'].includes(id)){tab('submit');$('contributionMonth').focus();return;}const g=groups.find(x=>x.id===id);if(!g)return;if(!allocations().some(r=>r.dataset.group===id))allocRow(g);tab('submit');}
+ function openPayment(id){if(['mensalidade','juros-mensalidade','atraso'].includes(id)){tab('submit');$('contributionMonth').focus();return;}const g=groups.find(x=>x.id===id);if(!g)return;if(!allocations().some(r=>r.dataset.group===id))allocRow(g);tab('submit');}
  $('ledgerFilter').innerHTML='<option value="">Todas as categorias</option>'+groups.map(g=>'<option value="'+esc(g.id)+'">'+esc(g.title)+'</option>').join('')+'<option value="outros">Outros (anteriores)</option>';
  function renderLedger(){const filter=$('ledgerFilter').value,g=groups.find(x=>x.id===filter);const lines=(data?.ledger||[]).filter(l=>!filter||(g?g.cats.includes(l.category):l.category==='Outros'));$('ledgerRows').innerHTML=lines.map(l=>'<tr><td>'+esc(new Date(l.created_at).toLocaleDateString('pt-BR'))+'</td><td>'+esc(l.category)+'</td><td>'+esc([l.competence,l.event_name].filter(Boolean).join(' • ')||'—')+'</td><td>'+brl(l.amount_cents)+'</td></tr>').join('')||'<tr><td colspan="4">Nenhum lançamento confirmado nesta categoria.</td></tr>';}
  $('ledgerFilter').onchange=renderLedger;
