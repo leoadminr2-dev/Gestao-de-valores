@@ -216,7 +216,7 @@ test('lista importada preserva nomes e cotas sem criar contas ou cobranças',()=
  const fs=require('node:fs'),path=require('node:path'),read=p=>fs.readFileSync(path.join(__dirname,'..',p),'utf8');
  const sql=read('caixinha-2027/roster-schema.sql'),api=read('caixinha-2027/api.js'),html=read('caixinha-2027/admin.html');
  assert.ok(sql.includes('quota_count'));assert.ok(sql.includes('member_id uuid UNIQUE'));assert.ok(!sql.includes('cpf_hmac'));assert.ok(!sql.includes('password_hash'));
- assert.ok(api.includes("'/api/2027/admin/roster/link'"));assert.ok(api.includes('b.identityConfirmed!==true'));
+ assert.ok(!api.includes("'/api/2027/admin/roster/link'"));const js=read('caixinha-2027/admin.js');assert.ok(!js.includes('data-roster-link'));assert.ok(!html.includes('Vínculo de cadastro'));assert.ok(js.includes('matches.length===1&&sameName.length===1'));
  assert.ok(html.includes('id="rosterRows"'));assert.ok(html.includes('id="rosterSearch"'));
 });
 test('lista importada não é acessível sem autenticação administrativa',async()=>{

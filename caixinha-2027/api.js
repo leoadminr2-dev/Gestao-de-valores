@@ -252,19 +252,6 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
       if(p==='/api/2027/admin/roster'&&req.method==='GET'){
         const q=await database().query('SELECT id,full_name,quota_count,member_id FROM cx27.associate_roster ORDER BY full_name');respond(res,200,{entries:q.rows});return;
       }
-      if(p==='/api/2027/admin/roster/link'&&req.method==='POST'){
-        const b=await bodyJson(req);if(!ID_RE.test(String(b.rosterId||''))||!ID_RE.test(String(b.memberId||''))||b.identityConfirmed!==true)throw fail('Confirme a identidade do associado antes de vincular.');
-        await fin.transaction(database(),async db=>{
-          const member=await fin.memberLock(db,b.memberId);
-          if(member.status!=='active')throw fail('O cadastro precisa estar ativo.',409);
-          const r=(await db.query('SELECT id,member_id,quota_count FROM cx27.associate_roster WHERE id=$1 FOR UPDATE',[b.rosterId])).rows[0];
-          if(!r||r.member_id&&r.member_id!==b.memberId)throw fail('Pré-cadastro inexistente ou já vinculado.',409);
-          if(!r.member_id){
-            await db.query('UPDATE cx27.associate_roster SET member_id=$2,linked_at=now(),linked_by=$3 WHERE id=$1',[b.rosterId,b.memberId,email]);
-            await fin.audit(db,'associate_roster',b.rosterId,'link',email,{memberId:b.memberId,quotaCount:r.quota_count});
-          }
-        });respond(res,200,{success:true});return;
-      }
       if(p==='/api/2027/admin/dashboard'&&req.method==='GET'){
         push.kick();
         const db=database(),[members,receipts,events,numbers,pending]=await Promise.all([

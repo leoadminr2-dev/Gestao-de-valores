@@ -85,13 +85,22 @@
  function cards(items){return items.map(([label,value])=>'<div class="finance-stat">'+esc(label)+'<strong>'+esc(value)+'</strong></div>').join('');}
  function renderRoster(){
   const term=$('rosterSearch').value.trim().toLocaleLowerCase('pt-BR'),matches=roster.filter(r=>r.full_name.toLocaleLowerCase('pt-BR').includes(term));
-  const accounts=(state?.members||[]).filter(m=>m.status==='active'&&!roster.some(r=>r.member_id===m.id));
-  $('rosterTotals').innerHTML=cards([['Nomes importados',String(roster.length)],['Cotas importadas',String(sum(roster,'quota_count'))],['Pré-cadastros vinculados',String(roster.filter(r=>r.member_id).length)]]);
-  $('rosterRows').innerHTML=matches.map(r=>'<tr><td>'+esc(r.full_name)+'</td><td>'+esc(r.quota_count)+'</td><td>'+(r.member_id?'<span class="status approved">Vinculado</span>':accounts.length?'<div class="actions"><select aria-label="Cadastro ativo" data-roster-select="'+esc(r.id)+'"><option value="">Selecionar cadastro confirmado</option>'+accounts.map(m=>'<option value="'+esc(m.id)+'">'+esc(m.full_name)+'</option>').join('')+'</select><button type="button" class="secondary" data-roster-link="'+esc(r.id)+'">Vincular</button></div>':'Aguardando cadastro individual')+'</td></tr>').join('')||'<tr><td colspan="3">Nenhum nome encontrado.</td></tr>';
+  $('rosterTotals').innerHTML=cards([['Nomes importados',String(roster.length)],['Cotas importadas',String(sum(roster,'quota_count'))]]);
+  $('rosterRows').innerHTML=matches.map(r=>'<tr><td>'+esc(r.full_name)+'</td><td>'+esc(r.quota_count)+'</td></tr>').join('')||'<tr><td colspan="2">Nenhum nome encontrado.</td></tr>';
  }
  $('rosterSearch').oninput=renderRoster;
- $('rosterRows').onclick=async e=>{const b=e.target.closest('[data-roster-link]');if(!b)return;const id=b.dataset.rosterLink,memberId=document.querySelector('[data-roster-select="'+id+'"]')?.value;if(!memberId){tell('Selecione o cadastro ativo correspondente.',true);return;}if(!confirm('Confirma que este cadastro pertence à pessoa selecionada? O vínculo não cria cobranças.'))return;b.disabled=true;try{await api('roster/link','POST',{rosterId:id,memberId,identityConfirmed:true});await refresh();tell('Pré-cadastro vinculado.');}catch(err){tell(err.message,true);}finally{b.disabled=false;}};
- $('obMember').onchange=()=>{const r=roster.find(x=>x.member_id===$('obMember').value);$('obQuotas').value=r?r.quota_count:1;};
+ $('obMember').onchange=()=>{
+  const id=$('obMember').value;
+  const existing=(finance?.obligations||[]).filter(o=>o.member_id===id);
+  const counts=[...new Set(existing.map(o=>Number(o.quota_count)))];
+  const normalize=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().replace(/\s+/g,' ').toLowerCase();
+  const m=(state?.members||[]).find(x=>x.id===id);
+  const historical=roster.find(x=>x.member_id===id);
+  const matches=m?roster.filter(x=>!x.member_id&&normalize(x.full_name)===normalize(m.full_name)):[];
+  const sameName=m?(state?.members||[]).filter(x=>normalize(x.full_name)===normalize(m.full_name)):[];
+  const suggestion=historical||(matches.length===1&&sameName.length===1?matches[0]:null);
+  $('obQuotas').value=counts.length===1?counts[0]:suggestion?suggestion.quota_count:1;
+ };
  function fillSelect(id,rows){const el=$(id),previous=el.value;el.innerHTML='<option value="">Selecione</option>'+rows.map(([id,label])=>'<option value="'+esc(id)+'">'+esc(label)+'</option>').join('');if(rows.some(r=>r[0]===previous))el.value=previous;}
  function period(){
   if(!finance)return;const m=$('financePeriod').value,rows=m?finance.months.filter(x=>x.month===m):finance.categories,loans=m?finance.loans.filter(x=>x.issued_on.startsWith(m)):finance.loans;
