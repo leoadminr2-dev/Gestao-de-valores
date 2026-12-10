@@ -279,6 +279,18 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
         ]);
         respond(res,200,{members:members.rows,receipts:receipts.rows,events:events.rows,numbers:numbers.rows,pendingCount:pending.rows[0].total,adminEmail:email});return;
       }
+      if(p==='/api/2027/admin/member/quotas'&&req.method==='POST'){
+        const b=await bodyJson(req);if(!ID_RE.test(String(b.memberId||'')))throw fail('Associado inválido.');
+        const quotas=quotaCount(b.quotaCount);
+        await fin.transaction(database(),async db=>{
+          const member=await fin.memberLock(db,b.memberId);if(member.status!=='active')throw fail('Aprove o cadastro antes de confirmar as cotas.',409);
+          const old=(await db.query('SELECT quota_count FROM cx27.members WHERE id=$1',[b.memberId])).rows[0].quota_count;
+          await db.query('UPDATE cx27.members SET quota_count=$2 WHERE id=$1',[b.memberId,quotas]);
+          if(old!==quotas)await fin.audit(db,'member',b.memberId,'quota-updated',email,{before:old,after:quotas});
+          await fin.syncContributions(db,b.memberId,quotas,email);
+        });
+        respond(res,200,{success:true});return;
+      }
       if(p==='/api/2027/admin/member/profile'&&req.method==='POST'){
         const b=await bodyJson(req);if(!ID_RE.test(String(b.memberId||'')))throw fail('Associado inválido.');
         const details=profileDetails(b),quotas=quotaCount(b.quotaCount);
