@@ -175,7 +175,8 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
           await client.query('LOCK TABLE cx27.members IN SHARE ROW EXCLUSIVE MODE');
           const check=await client.query('SELECT EXISTS(SELECT 1 FROM cx27.members) AS used');
           if(check.rows[0].used)throw fail('Convite inicial já utilizado. Entre com seu CPF.',409);
-          await client.query("INSERT INTO cx27.members (full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash,pix_type,pix_key,address_reference,quota_count,status,approved_at,approved_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'active',now(),'convite-inicial')",values);
+          const created=await client.query("INSERT INTO cx27.members (full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash,pix_type,pix_key,address_reference,quota_count,status,approved_at,approved_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'active',now(),'convite-inicial') RETURNING id",values);
+          await fin.syncContributions(client,created.rows[0].id,quotas,'convite-inicial');
           await client.query('COMMIT');
         }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
         respond(res,201,{success:true,active:true,message:'Cadastro ativado. Entre com seu CPF e senha.'});return;
@@ -286,6 +287,8 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
           const old=(await db.query('SELECT quota_count FROM cx27.members WHERE id=$1',[b.memberId])).rows[0].quota_count;
           await db.query('UPDATE cx27.members SET quota_count=$2 WHERE id=$1',[b.memberId,quotas]);
           if(old!==quotas)await fin.audit(db,'member',b.memberId,'quota-updated',email,{before:old,after:quotas});
+          const status=(await db.query('SELECT status FROM cx27.members WHERE id=$1',[b.memberId])).rows[0].status;
+          if(status==='active')await fin.syncContributions(db,b.memberId,quotas,email);
         });
         respond(res,200,{success:true});return;
       }
@@ -298,6 +301,7 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
             const old=(await db.query('SELECT quota_count FROM cx27.members WHERE id=$1',[b.memberId])).rows[0].quota_count;
             const quotas=quotaCount(b.quotaCount??old);
             if(old!==quotas){await db.query('UPDATE cx27.members SET quota_count=$2 WHERE id=$1',[b.memberId,quotas]);await fin.audit(db,'member',b.memberId,'quota-updated',email,{before:old,after:quotas});}
+            await fin.syncContributions(db,b.memberId,quotas,email);
           }
           await db.query("UPDATE cx27.members SET status=$2,approved_at=CASE WHEN $2='active' THEN now() ELSE approved_at END,approved_by=$3 WHERE id=$1",[b.memberId,b.status,a.email]);
           if(b.status==='blocked')await db.query('DELETE FROM cx27.sessions WHERE member_id=$1',[b.memberId]);

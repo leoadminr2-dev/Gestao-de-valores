@@ -33,13 +33,35 @@ async function dashboard(db){
  const totals=(await db.query("SELECT (SELECT COALESCE(sum(amount_cents),0)::text FROM cx27.ledger) AS received,(SELECT COALESCE(sum(principal_cents),0)::text FROM cx27.loans) AS issued,(SELECT count(*)::int FROM cx27.receipts WHERE status='pending') AS pending,(SELECT COALESCE(sum(amount_cents),0)::text FROM cx27.receipts WHERE status='pending') AS pending_cents")).rows[0];
  return {...finance,categories,months,totals};
 }
+function contributionAmount(competence,category,quotaCount){
+ const q=Number(quotaCount),m=Number(String(competence).slice(5));
+ if(!MONTH.test(competence)||m>11||!CONTRIBUTIONS.includes(category)||!Number.isInteger(q)||q<1||q>100)throw fail('Competência, categoria ou cotas inválidas.');
+ return q*(category==='Mensalidade'?5000:m<=4?2000:m<=8?3000:4000);
+}
+async function syncContributions(db,id,q,actor){
+ const existing=(await db.query('SELECT competence,category,amount_cents,due_on::text,quota_count FROM cx27.monthly_obligations WHERE member_id=$1',[id])).rows;
+ const protectedMonths=new Set((await db.query("SELECT DISTINCT a->>'competence' AS competence FROM cx27.receipts r CROSS JOIN LATERAL jsonb_array_elements(r.allocations) a WHERE r.member_id=$1 AND r.status IN ('pending','approved') AND a->>'category' IN ('Mensalidade','Juros de mensalidade') UNION SELECT DISTINCT competence FROM cx27.ledger WHERE member_id=$1 AND category IN ('Mensalidade','Juros de mensalidade')",[id])).rows.map(x=>x.competence));
+ let changed=0;
+ for(let m=1;m<=11;m++){
+  const competence='2027-'+String(m).padStart(2,'0');
+  if(protectedMonths.has(competence))continue;
+  const due=competence+'-'+String(new Date(Date.UTC(2027,m,0)).getUTCDate()).padStart(2,'0');
+  for(const category of CONTRIBUTIONS){
+   const old=existing.find(x=>x.competence===competence&&x.category===category),amount=contributionAmount(competence,category,q);
+   if(old&&Number(old.amount_cents)===amount&&Number(old.quota_count)===q)continue;
+   await db.query('INSERT INTO cx27.monthly_obligations(member_id,competence,category,amount_cents,due_on,quota_count,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(member_id,competence,category) DO UPDATE SET amount_cents=EXCLUDED.amount_cents,quota_count=EXCLUDED.quota_count,updated_by=EXCLUDED.updated_by,updated_at=now()',[id,competence,category,amount,old?.due_on||due,q,actor]);
+   changed++;
+  }
+ }
+ if(changed)await audit(db,'member',id,'contributions-synced',actor,{quotaCount:q,count:changed});
+}
 async function setObligations(pool,b,actor){
  if(!ID.test(String(b.memberId||'')))throw fail('Associado inválido.');
  const q=Number(b.quotaCount);if(!Number.isInteger(q)||q<1||q>100)throw fail('Quantidade de cotas inválida.');
  if(!Array.isArray(b.items)||!b.items.length||b.items.length>22)throw fail('Informe de 1 a 22 obrigações.');
- const items=b.items.map(i=>{if(!MONTH.test(i.competence)||i.competence==='2027-12'||!CONTRIBUTIONS.includes(i.category)||!dateOK(i.dueOn)||!i.dueOn.startsWith(i.competence))throw fail('Competência ou vencimento inválido.');return {...i,amountCents:cents(i.amountCents,true)};});
+ const items=b.items.map(i=>{if(!MONTH.test(i.competence)||i.competence==='2027-12'||!CONTRIBUTIONS.includes(i.category)||!dateOK(i.dueOn)||!i.dueOn.startsWith(i.competence))throw fail('Competência ou vencimento inválido.');return {...i,amountCents:contributionAmount(i.competence,i.category,q)};});
  if(new Set(items.map(i=>i.category+i.competence)).size!==items.length)throw fail('Competências duplicadas.');
- return transaction(pool,async db=>{await memberLock(db,b.memberId);for(const i of items){
+ return transaction(pool,async db=>{const member=await memberLock(db,b.memberId);const stored=(await db.query('SELECT quota_count FROM cx27.members WHERE id=$1',[b.memberId])).rows[0].quota_count;if(member.status!=='active'||stored!==q)throw fail('Confirme a quantidade de cotas no cadastro antes de configurar mensalidades.',409);for(const i of items){
  const paid=Number((await db.query('SELECT COALESCE(sum(amount_cents),0) AS paid FROM cx27.ledger WHERE member_id=$1 AND category=$2 AND competence=$3',[b.memberId,i.category,i.competence])).rows[0].paid);
  if(i.amountCents<paid)throw fail('O valor devido não pode ficar abaixo do já recebido.',409);
  const before=(await db.query('SELECT amount_cents,due_on,quota_count FROM cx27.monthly_obligations WHERE member_id=$1 AND competence=$2 AND category=$3',[b.memberId,i.competence,i.category])).rows[0]||null;
@@ -91,4 +113,4 @@ async function validateApproval(db,r){
  }
  for(const [id,amount] of principalByLoan){const l=finance.loans.find(x=>x.id===id);if(amount>Number(l.principal_cents)-Number(l.principal_paid))throw fail('Devolução supera o saldo devedor.',409);}
 }
-module.exports={ID,MONTH,LOAN_CATEGORIES,bankReference,cents,today,audit,transaction,memberLock,getFinance,dashboard,setObligations,issueLoan,setLoanInterest,validateApproval};
+module.exports={contributionAmount,syncContributions,ID,MONTH,LOAN_CATEGORIES,bankReference,cents,today,audit,transaction,memberLock,getFinance,dashboard,setObligations,issueLoan,setLoanInterest,validateApproval};
