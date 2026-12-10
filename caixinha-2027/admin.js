@@ -55,7 +55,8 @@
    if(!pushSettings)checkPush();
    const ms=state.members||[], rs=(state.receipts||[]).slice().sort((a,b)=>Number(b.status==='pending')-Number(a.status==='pending')),es=state.events||[],ns=state.numbers||[];
    const pending=Number(state.pendingCount??rs.filter(x=>x.status==='pending').length);$('pendingBadge').textContent=pending+' pendente(s)';$('navPending').textContent=String(pending);$('navPending').hidden=!pending;
-   $('members').innerHTML=ms.length?ms.map(m=>'<tr><td><strong>'+esc(m.full_name)+'</strong><br><small>CPF ***.***.'+esc(m.cpf_last4)+'</small></td><td>'+esc(m.phone)+'<br><small>'+esc(m.address)+'</small><br><small>Pix: '+(m.pix_key?esc(m.pix_type)+' — '+esc(m.pix_key):'Não informado')+'</small></td><td>'+esc(m.status==='pending'?'Aguardando':m.status==='active'?'Ativo':'Bloqueado')+'<br><small>'+esc(new Date(m.created_at).toLocaleDateString('pt-BR'))+'</small></td><td><div class="actions">'+
+   $('members').innerHTML=ms.length?ms.map(m=>'<tr><td><strong>'+esc(m.full_name)+'</strong><br><small>CPF ***.***.'+esc(m.cpf_last4)+'</small></td><td>'+esc(m.phone)+'<br><small>'+esc(m.address)+'</small><br><small>Referência: '+esc(m.address_reference||'Não informada')+'</small><br><small>Pix: '+(m.pix_key?esc(m.pix_type)+' — '+esc(m.pix_key):'Não informado')+'</small></td><td>'+esc(m.status==='pending'?'Aguardando':m.status==='active'?'Ativo':'Bloqueado')+'<br><small>'+esc(new Date(m.created_at).toLocaleDateString('pt-BR'))+'</small></td><td><div class="actions">'+
+    '<button type="button" class="secondary" data-edit-member="'+esc(m.id)+'">Editar cadastro</button>'+ 
     (m.status!=='active'?'<button data-member="'+esc(m.id)+'" data-status="active">Aprovar</button>':'')+
     (m.status!=='blocked'?'<button class="danger" data-member="'+esc(m.id)+'" data-status="blocked">Bloquear</button>':'')+(m.status==='active'?'<button type="button" class="secondary" data-reset-member="'+esc(m.id)+'">Recuperar senha</button>':'')+
    '</div></td></tr>').join(''):'<tr><td colspan="4">Ainda não há associados cadastrados.</td></tr>';
@@ -128,6 +129,17 @@
   try{await api('event','POST',{title:$('eventTitle').value,eventDate:$('eventDate').value,totalNumbers:Number($('eventTotal').value),description:$('eventDescription').value});$('eventForm').reset();await refresh();tell('Evento criado com sucesso.');}
   catch(err){tell(err.message,true);}finally{btn.disabled=false;}
  };
+ let editingMember='';
+ function closeMemberEdit(){editingMember='';$('editMemberForm').reset();$('editMemberForm').hidden=true;}
+ $('cancelMemberEdit').onclick=closeMemberEdit;
+ $('editMemberForm').onsubmit=async e=>{e.preventDefault();if(!editingMember)return;const btn=e.submitter;btn.disabled=true;try{
+  if(!confirm('Confirma a atualização dos dados deste associado? Confira a titularidade da chave Pix antes de qualquer pagamento.'))return;
+  await api('member/profile','POST',{memberId:editingMember,fullName:$('editName').value,address:$('editAddress').value,phone:$('editPhone').value,reference:$('editReference').value,pixType:$('editPixType').value,pixKey:$('editPixKey').value});
+  closeMemberEdit();await refresh();tell('Cadastro atualizado.');
+ }catch(err){tell(err.message,true);}finally{btn.disabled=false;}};
+ $('members').addEventListener('click',e=>{const b=e.target.closest('[data-edit-member]');if(!b)return;const m=(state?.members||[]).find(x=>x.id===b.dataset.editMember);if(!m)return;
+  editingMember=m.id;$('editName').value=m.full_name;$('editAddress').value=m.address;$('editPhone').value=m.phone;$('editReference').value=m.address_reference||'';$('editPixType').value=m.pix_type||'';$('editPixKey').value=m.pix_key||'';$('editMemberForm').hidden=false;$('editMemberForm').scrollIntoView({behavior:'smooth',block:'start'});
+ });
  document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-member],[data-receipt],[data-event],[data-reset-member]');if(!b)return;
   b.disabled=true;try{
