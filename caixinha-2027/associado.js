@@ -84,17 +84,38 @@
   if(month&&paidOn&&paidOn>month+'-15')rows.push({category:'Juros por atraso',competence:month,amountCents:Math.round(rows.reduce((s,x)=>s+x.amountCents,0)/10),configured:rows.every(x=>x.configured)});
   return rows;
  }
+ function quotaSetupVisible(){
+  const missing=!!data&&data.member.quotaCount==null;
+  for(const id of ['legacyQuotaPanel','completeMyQuotas','completeProfileQuotas'])$(id).hidden=!missing;
+  return missing;
+ }
+ function openQuotaSetup(){tab('submit');$('legacyQuotaPanel').scrollIntoView({behavior:'smooth',block:'center'});$('legacyQuotaCount').focus();}
+ $('completeMyQuotas').onclick=openQuotaSetup;$('completeProfileQuotas').onclick=openQuotaSetup;
+ function quotaSetupPreview(){
+  const q=Number($('legacyQuotaCount').value),valid=Number.isInteger(q)&&q>=1&&q<=100;
+  $('legacyQuotaPreview').textContent=valid?'Por mês: '+brl(q*7000)+' (jan–abr), '+brl(q*8000)+' (mai–ago), '+brl(q*9000)+' (set–nov). Total anual: '+brl(q*87000)+'. Sem atrasos.':'Informe um número inteiro de 1 a 100.';
+  $('saveLegacyQuota').disabled=!valid;
+ }
+ $('legacyQuotaCount').addEventListener('input',quotaSetupPreview);quotaSetupPreview();
+ $('saveLegacyQuota').onclick=async()=>{
+  const q=Number($('legacyQuotaCount').value);if(!Number.isInteger(q)||q<1||q>100)return;
+  if(!confirm('Confirma '+q+' cota(s) para 2027? Depois desta confirmação, apenas a administração poderá alterar.'))return;
+  $('saveLegacyQuota').disabled=true;
+  try{await api('me/initial-quotas','POST',{quotaCount:q,confirmed:true});await load();tab('submit');tell('Cotas registradas e mensalidades geradas. Selecione o mês e a data do depósito.');}
+  catch(e){tell(e.message,true);}finally{quotaSetupPreview();}
+ };
  function previewContribution(){
+  const missing=quotaSetupVisible();
   const rows=contributionLines(),ready=rows.every(x=>x.configured),total=rows.reduce((s,x)=>s+x.amountCents,0);
-  $('contributionPreview').textContent=!$('contributionMonth').value?'Selecione o mês para calcular.':!ready?'Confirme as cotas com a administração.':rows.map(x=>x.category+': '+brl(x.amountCents)).join(' • ')+' • Total: '+brl(total);
+  $('contributionPreview').textContent=!$('contributionMonth').value?'Selecione o mês para calcular.':missing?'Informe a quantidade de cotas abaixo para gerar os valores.':!ready?'Calendário indisponível. Atualize a página ou procure a administração.':rows.map(x=>x.category+': '+brl(x.amountCents)).join(' • ')+' • Total: '+brl(total);
   const pending=(data?.finance?.calendar||[]).find(r=>r.month===$('contributionMonth').value)?.status==='Em conferência';if(pending)$('contributionPreview').textContent='Já existe comprovante para este mês em conferência.';
-  $('addContribution').disabled=!ready||!total||!$('paidOn').value||pending;
+  $('addContribution').disabled=missing||!ready||!total||!$('paidOn').value||pending;
  }
  $('contributionMonth').onchange=previewContribution;
  $('paidOn').addEventListener('change',()=>{let removed=false;for(const el of allocations()){if([...contributionCategories,'Juros por atraso'].includes(el.querySelector('.cat').value)){el.remove();removed=true;}}if(removed){$('amount').value='';tell('Data alterada. Adicione novamente os meses para recalcular os juros por atraso.');paymentSummary();}previewContribution();});
  $('addContribution').onclick=()=>{
   const rows=contributionLines().filter(x=>x.amountCents>0);
-  if(!rows.length)return;
+  if($('addContribution').disabled||!rows.length)return;
   const month=$('contributionMonth').value;
   if(allocations().some(el=>contributionCategories.includes(el.querySelector('.cat').value)&&el.querySelector('.month').value===month))return tell('Este mês já foi adicionado. Confira os itens.',true);
   if(allocations().length+rows.length>20)return tell('Limite de 20 itens por comprovante.',true);
@@ -112,7 +133,7 @@
  function renderMyCalendar(){
   const f=data?.finance||{},rows=f.calendar||[],tot=f.calendarTotals||{},month=f.today?.slice(0,7),current=rows.find(r=>r.month===month),q=data?.member?.quotaCount;
   $('myCalendarTotals').innerHTML=[['Cotas',q??'A confirmar'],['Previsto anual',brl(tot.expected)],['Contribuições conferidas',brl(tot.paid)],['Saldo base em aberto',brl(tot.balance)],['Em conferência',brl(tot.pending)],['Juros por atraso estimados',brl(tot.lateFee)]].map(([k,v])=>'<div class="stat">'+esc(k)+'<strong>'+esc(v)+'</strong></div>').join('');
-  let notice=!q?'A administração precisa confirmar suas cotas.':!current?'Vencimento de janeiro a novembro, todo dia 15.':current.status==='Em conferência'?'Seu comprovante está em conferência. Aguarde a análise.':current.status==='Pago'?'O pagamento deste mês está confirmado.':current.status==='Em atraso'?'Existe saldo em atraso. Confira o valor atualizado antes de depositar.':'Seu pagamento vence dia 15. Após essa data, acréscimo de 10%.';
+  let notice=!q?'Complete sua quantidade de cotas para gerar o calendário.':!current?'Vencimento de janeiro a novembro, todo dia 15.':current.status==='Em conferência'?'Seu comprovante está em conferência. Aguarde a análise.':current.status==='Pago'?'O pagamento deste mês está confirmado.':current.status==='Em atraso'?'Existe saldo em atraso. Confira o valor atualizado antes de depositar.':'Seu pagamento vence dia 15. Após essa data, acréscimo de 10%.';
   if(current?.status==='A vencer'&&f.today){const day=Number(f.today.slice(-2));if(day===10)notice='Faltam cinco dias para o vencimento da mensalidade.';else if(day===14)notice='A mensalidade vence amanhã.';else if(day===15)notice='Hoje é o último dia para pagar sem o acréscimo de atraso.';}
   $('myPaymentNotice').textContent=notice;
   const root=$('myCalendarRows');root.innerHTML=rows.length?'<div class="scroller"><table><thead><tr><th>Mês</th><th>Mensalidade</th><th>Juros</th><th>Confirmado</th><th>A pagar</th><th>Situação</th><th></th></tr></thead><tbody>'+rows.map(r=>'<tr><td>'+esc(r.month)+'</td><td>'+brl(r.monthly)+'</td><td>'+brl(r.interest)+'</td><td>'+brl(r.paid)+'</td><td>'+brl(r.status==='Em atraso'?r.totalDue:r.balance)+'</td><td>'+esc(r.status)+'</td><td>'+(!r.balance||['Em conferência','Incompleto'].includes(r.status)?'—':'<button type="button" class="secondary" data-pay-month="'+esc(r.month)+'">Informar</button>')+'</td></tr>').join('')+'</tbody></table></div>':'<p class="help">O calendário será gerado ao confirmar suas cotas.</p>';

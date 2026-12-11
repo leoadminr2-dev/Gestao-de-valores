@@ -271,3 +271,32 @@ test('homologação SQL integrada de calendário, duplicidade, caixa e concilia�
  await db.query('SAVEPOINT duplicate_request');await assert.rejects(db.query("INSERT INTO cx27.loan_requests(member_id,amount_cents,due_on,notes) VALUES($1,20000,'2027-03-15','TESTE')",[m]),{code:'23505'});await db.query('ROLLBACK TO SAVEPOINT duplicate_request');
  }finally{if(db){try{await db.query('ROLLBACK');}finally{db.release();}}await pool.end();}
 });
+
+test('cadastro legado ativo sem cotas: primeira declaração gera 22 obrigações e não permite segunda alteração',{skip:!process.env.CAIXINHA27_DATABASE_URL},async()=>{
+ const {Pool}=require('pg'),{randomBytes}=require('node:crypto'),fin=require('../caixinha-2027/finance');
+ const pool=new Pool({connectionString:process.env.CAIXINHA27_DATABASE_URL,connectionTimeoutMillis:15000});let db;
+ try{db=await pool.connect();await db.query('BEGIN');const h=()=>randomBytes(32).toString('hex');
+ const id=(await db.query("INSERT INTO cx27.members(full_name,cpf_hmac,cpf_last4,phone,address,password_salt,password_hash,status) VALUES('TESTE LEGADO SEM COTAS',$1,'0000','00000000000','ENDERECO SINTETICO',$2,$3,'active') RETURNING id",[h(),h().slice(0,32),h()+h()])).rows[0].id;
+ const before=await fin.getFinance(db,id);assert.equal(before.obligations.length,0);
+ await assert.rejects(fin.initializeMemberQuotas(db,id,0),/1 a 100/);
+ await fin.initializeMemberQuotas(db,id,2);
+ const after=await fin.getFinance(db,id);assert.equal(after.obligations.length,22);assert.equal(after.calendar.length,11);assert.equal(after.calendar[0].expected,14000);assert.equal(after.calendar[4].expected,16000);assert.equal(after.calendar[8].expected,18000);assert.equal(after.calendarTotals.expected,174000);
+ await assert.rejects(fin.initializeMemberQuotas(db,id,3),/já definidas/);
+ await fin.syncContributions(db,id,2,'teste');assert.equal((await fin.getFinance(db,id)).obligations.length,22);
+ await fin.validateNewReceipt(db,id,{paidOn:'2027-01-15',allocations:[{category:'Mensalidade',competence:'2027-01',amountCents:10000},{category:'Juros de mensalidade',competence:'2027-01',amountCents:4000}]});
+ }finally{if(db){try{await db.query('ROLLBACK');}finally{db.release();}}await pool.end();}
+});
+test('regressão da interface: cadastro sem cotas mostra ação de correção e após carregar calendário habilita mensalidade',()=>{
+ const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+ const js=fs.readFileSync(path.join(__dirname,'../caixinha-2027/associado.js'),'utf8'),html=fs.readFileSync(path.join(__dirname,'../caixinha-2027/associado.html'),'utf8');
+ for(const id of ['legacyQuotaPanel','legacyQuotaCount','saveLegacyQuota','completeMyQuotas','completeProfileQuotas'])assert.ok(html.includes('id="'+id+'"'));
+ const elements={};const $=id=>elements[id]??=( {value:'',hidden:true,disabled:false,textContent:'',addEventListener(){}} );
+ $('contributionMonth').value='2027-01';$('paidOn').value='2027-01-15';
+ const context=vm.createContext({$,data:{member:{quotaCount:null},finance:{obligations:[],calendar:[]}},contributionCategories:['Mensalidade','Juros de mensalidade'],brl:n=>'R$ '+(n/100).toFixed(2),tab(){},confirm:()=>true});
+ const extract=(start,end)=>js.slice(js.indexOf(start),js.indexOf(end));
+ vm.runInContext(extract(' function contributionLines(){',' function quotaSetupVisible(){')+extract(' function quotaSetupVisible(){',' function openQuotaSetup(){')+extract(' function previewContribution(){'," $('contributionMonth').onchange=previewContribution;"),context);
+ vm.runInContext('previewContribution()',context);assert.equal($('legacyQuotaPanel').hidden,false);assert.equal($('addContribution').disabled,true);assert.match($('contributionPreview').textContent,/Informe a quantidade/);
+ context.data={member:{quotaCount:2},finance:{calendar:[],obligations:[{category:'Mensalidade',competence:'2027-01',amount_cents:10000,paid_cents:0},{category:'Juros de mensalidade',competence:'2027-01',amount_cents:4000,paid_cents:0}]}};
+ vm.runInContext('previewContribution()',context);assert.equal($('legacyQuotaPanel').hidden,true);assert.equal($('addContribution').disabled,false);assert.match($('contributionPreview').textContent,/140\.00/);
+ $('paidOn').value='2027-01-16';vm.runInContext('previewContribution()',context);assert.match($('contributionPreview').textContent,/154\.00/);
+});

@@ -81,6 +81,27 @@ async function syncContributions(db,id,q,actor){
  }
  if(changed)await audit(db,'member',id,'contributions-synced',actor,{quotaCount:q,count:changed});
 }
+// Existing approved accounts created before quotas became mandatory may declare them once.
+async function initializeMemberQuotas(db,id,q){
+ if(!Number.isInteger(q)||q<1||q>100)throw fail('Informe de 1 a 100 cotas.');
+ const m=await memberLock(db,id);if(m.status!=='active')throw fail('Cadastro não está ativo.',403);
+ const old=(await db.query('SELECT quota_count FROM cx27.members WHERE id=$1',[id])).rows[0].quota_count;
+ if(old!==null)throw fail('Cotas já definidas. Alterações somente pela administração.',409);
+ const history=(await db.query("SELECT EXISTS(SELECT 1 FROM cx27.monthly_obligations WHERE member_id=$1 UNION ALL SELECT 1 FROM cx27.receipts WHERE member_id=$1 AND status IN ('pending','approved') UNION ALL SELECT 1 FROM cx27.ledger WHERE member_id=$1) AS present",[id])).rows[0].present;
+ if(history)throw fail('Cadastro possui histórico financeiro. Solicite a conferência das cotas pela administração.',409);
+ await db.query('UPDATE cx27.members SET quota_count=$2 WHERE id=$1',[id,q]);
+ await audit(db,'member',id,'initial-quota-declared',id,{before:null,after:q});
+ await syncContributions(db,id,q,id);
+ return {success:true,quotaCount:q};
+}
+async function ensureMemberCalendar(pool,id){
+ return transaction(pool,async db=>{
+  const m=await memberLock(db,id);
+  const q=(await db.query('SELECT quota_count FROM cx27.members WHERE id=$1',[id])).rows[0].quota_count;
+  if(m.status==='active'&&q!==null)await syncContributions(db,id,q,'calendar-repair');
+  return q;
+ });
+}
 async function setObligations(pool,b,actor){
  if(!ID.test(String(b.memberId||'')))throw fail('Associado inválido.');
  const q=Number(b.quotaCount);if(!Number.isInteger(q)||q<1||q>100)throw fail('Quantidade de cotas inválida.');
@@ -187,4 +208,4 @@ async function validateApproval(db,r){
  validateLatePayment(finance.obligations,r.allocations,String(r.paid_on).slice(0,10));
  for(const [id,amount] of principalByLoan){const l=finance.loans.find(x=>x.id===id);if(amount>Number(l.principal_cents)-Number(l.principal_paid))throw fail('Devolução supera o saldo devedor.',409);}
 }
-module.exports={contributionCalendar,calendarTotals,validateContributionSubmission,validateNewReceipt,LOAN_RATE_BPS,lateAmount,validateLatePayment,contributionAmount,syncContributions,ID,MONTH,LOAN_CATEGORIES,bankReference,cents,today,audit,transaction,memberLock,getFinance,dashboard,setObligations,issueLoan,setLoanInterest,validateApproval};
+module.exports={initializeMemberQuotas,ensureMemberCalendar,contributionCalendar,calendarTotals,validateContributionSubmission,validateNewReceipt,LOAN_RATE_BPS,lateAmount,validateLatePayment,contributionAmount,syncContributions,ID,MONTH,LOAN_CATEGORIES,bankReference,cents,today,audit,transaction,memberLock,getFinance,dashboard,setObligations,issueLoan,setLoanInterest,validateApproval};

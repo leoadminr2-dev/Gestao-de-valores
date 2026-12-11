@@ -379,6 +379,11 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
     if(p==='/api/2027/me/reminders'&&req.method==='GET'){respond(res,200,{publicKey:vapid().publicKey});return;}
     if(p==='/api/2027/me/reminders'&&req.method==='POST'){const b=await bodyJson(req),s=validatedSubscription(b.subscription);const q=await database().query('INSERT INTO cx27.member_push_devices(member_id,endpoint,subscription) VALUES($1,$2,$3::jsonb) ON CONFLICT(endpoint) DO UPDATE SET subscription=EXCLUDED.subscription WHERE cx27.member_push_devices.member_id=EXCLUDED.member_id RETURNING id',[m.id,s.endpoint,JSON.stringify(s)]);if(!q.rowCount)throw fail('Dispositivo já associado a outra conta.',409);push.kick();respond(res,200,{success:true});return;}
     if(p==='/api/2027/me/reminders/disable'&&req.method==='POST'){const b=await bodyJson(req),s=validatedSubscription(b.subscription);await database().query('DELETE FROM cx27.member_push_devices WHERE member_id=$1 AND endpoint=$2',[m.id,s.endpoint]);respond(res,200,{success:true});return;}
+    if(p==='/api/2027/me/initial-quotas'&&req.method==='POST'){
+      rate(req,'initial-quotas',5);const b=await bodyJson(req),q=quotaCount(b.quotaCount);
+      if(b.confirmed!==true)throw fail('Confirme a quantidade de cotas.');
+      respond(res,200,await fin.transaction(database(),db=>fin.initializeMemberQuotas(db,m.id,q)));return;
+    }
     if(p==='/api/2027/me/profile'&&req.method==='POST'){
       rate(req,'update-profile',5);const details=profileDetails(await bodyJson(req));
       await fin.transaction(database(),db=>saveProfile(db,m.id,details,m.id,true));
@@ -394,6 +399,8 @@ function createCaixinha27Api({getAccess,bodyJson,respond,headers}) {
     }
     if(p==='/api/2027/me'&&req.method==='GET'){
       const db=database();
+      // Repair missing obligations for approved accounts with a known quota count.
+      m.quota_count=await fin.ensureMemberCalendar(db,m.id);
       const [receipts,ledger,approved,events,numbers,occupied,simulation,categoryTotals,finance]=await Promise.all([
         db.query('SELECT id,amount_cents,paid_on,allocations,notes,status,review_notes,submitted_at FROM cx27.receipts WHERE member_id=$1 ORDER BY submitted_at DESC LIMIT 100',[m.id]),
         db.query('SELECT category,amount_cents,competence,event_name,created_at FROM cx27.ledger WHERE member_id=$1 ORDER BY created_at DESC LIMIT 300',[m.id]),
