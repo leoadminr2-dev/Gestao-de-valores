@@ -119,7 +119,7 @@
  function previewContribution(){
   const missing=quotaSetupVisible();
   const rows=contributionLines(),ready=rows.every(x=>x.configured),total=rows.reduce((s,x)=>s+x.amountCents,0);
-  $('contributionPreview').textContent=!$('contributionMonth').value?'Selecione o mês para calcular.':missing?'Informe a quantidade de cotas abaixo para gerar os valores.':!ready?'Calendário indisponível. Atualize a página ou procure a administração.':rows.map(x=>x.category+': '+brl(x.amountCents)).join(' • ')+' • Total: '+brl(total);
+  $('contributionPreview').textContent=!$('contributionMonth').value?'Selecione o mês para calcular.':missing?'Informe a quantidade de cotas abaixo para gerar os valores.':!ready?'Calendário indisponível. Atualize a página ou procure a administração.':rows.map(x=>x.category+': '+brl(x.amountCents)).join(' • ')+' • Saldo do mês: '+brl(total);
   const pending=(data?.finance?.calendar||[]).find(r=>r.month===$('contributionMonth').value)?.status==='Em conferência';if(pending)$('contributionPreview').textContent='Já existe comprovante para este mês em conferência.';
   const blocked=missing||!ready||!$('paidOn').value||pending;
   for(const [id,valueId,cat] of [['chooseMonthly','monthlyChoiceValue','Mensalidade'],['chooseInterest','interestChoiceValue','Juros de mensalidade']]){
@@ -131,7 +131,7 @@
   $('contributionSelectionNote').textContent=pending?'Aguarde a conferência deste mês.':$('paidOn').value&&$('contributionMonth').value&&$('paidOn').value>$('contributionMonth').value+'-15'?'Em atraso, o saldo da mensalidade e dos juros deve ser quitado junto com o acréscimo de 10%.':'Marque o que está pagando. Os valores entram automaticamente no resumo.';
  }
  $('contributionMonth').onchange=previewContribution;
- $('paidOn').addEventListener('change',()=>{let removed=false;for(const el of allocations()){if([...contributionCategories,'Juros por atraso'].includes(el.querySelector('.cat').value)){el.remove();removed=true;}}if(removed){$('amount').value='';tell('Data alterada. Adicione novamente os meses para recalcular os juros por atraso.');paymentSummary();}previewContribution();});
+ $('paidOn').addEventListener('change',()=>{let removed=false;for(const el of allocations()){if([...contributionCategories,'Juros por atraso'].includes(el.querySelector('.cat').value)){el.remove();removed=true;}}if(removed){$('amount').value='';tell('Data alterada. Marque novamente os itens dos meses para recalcular os juros por atraso.');paymentSummary();}previewContribution();});
  function updateContributionChoices(){
   const month=$('contributionMonth').value,rows=contributionLines(),late=$('paidOn').value>month+'-15';
   const selected=[['chooseMonthly','Mensalidade'],['chooseInterest','Juros de mensalidade']].filter(([id])=>$(id).checked).map(([,cat])=>cat);
