@@ -42,8 +42,8 @@ test("manual reply cancelling a claimed message prevents sending",async()=>{
 import {advance} from "./bot.mjs";
 test("modo tecnico segue atendimento de venda da captura de tela",()=>{
  const a=advance({stage:"menu",mode:"bot",data:{}},{text:"https://facebook.com/marketplace/item/123",technicalMode:true});
- assert.match(a.reply,/realizando um atendimento/);
- assert.match(a.reply,/Como posso chamar/);
+ assert.match(a.reply,/Aguarde um momento/);
+ assert.doesNotMatch(a.reply,/refrigeração|Como posso chamar|realizando um atendimento/i);
  const b=advance(a,{text:"Tenho uma máquina para vender",technicalMode:true});
  assert.equal(b.data.servico,"Venda de equipamento");
  assert.equal(b.stage,"nome");
@@ -53,7 +53,7 @@ test("modo tecnico identifica nome e continua em vez de enviar ausencia",()=>{
  const a=advance({stage:"menu",mode:"bot",data:{}},{text:"Boa tarde",technicalMode:true});
  assert.match(a.reply,/Em que posso ajudar/);
  const b=advance(a,{text:"Refrigeração",type:"interactive",technicalMode:true});
- assert.equal(b.stage,"menu");
+ assert.equal(b.stage,"assunto");
  const c=advance(b,{text:"Quero vender minha máquina de lavar",technicalMode:true});
  assert.equal(c.data.servico,"Venda de equipamento");
  const d=advance(c,{text:"Maria",technicalMode:true});

@@ -656,7 +656,7 @@ function advanceCore(session, incoming) {
     return orderFlow(marketIntent(t),data,{guided:false,relato:[data.relato,raw].filter(Boolean).join(" ").slice(-800)});
   if(stage==="assunto"){
     if(entryChoice(t)==="outros")return {stage:"outro_assunto",mode:"human",data:{...data},reply:HANDOFF};
-    if(entryChoice(t)==="refrigeracao")return {stage:"menu",mode:"bot",data:{...data},reply:MENU};
+    if(entryChoice(t)==="refrigeracao")return {stage:"assunto",mode:"bot",data:{...data,awaitingTopic:false},reply:"Claro! Qual equipamento ou serviço você precisa?"};
     if(/^(sim|isso|e sim)[.! ]*$/.test(t))
       return {stage,mode,data,reply:"Perfeito! Qual equipamento ou serviço precisa de atendimento? Pode contar o que está acontecendo."};
     if(statedTopic){
@@ -785,16 +785,18 @@ export function advance(session,incoming) {
   let result;
   const t=norm(incoming?.text);
   const stage=session?.stage||"menu";
+  const explicitTopic=/\b(?:refrigeracao|ar[ -]?condicionado|ar de janela|split|geladeiras?|freezers?|lavadoras?|maquinas? de lavar|lava e seca|cervejeiras?|frigobar(?:es)?|bebedouros?|adegas?|camara fria|expositor(?:es)?|balcao refrigerado|condensadora|evaporadora|compressor(?:es)?|ventilador(?:es)?(?: de teto)?|btus?|higienizacao|nao gela|nao esta gelando|nao refrigera|nao centrifuga|carga de gas)\b/.test(t)||(/\bmaquina\b/.test(t)&&Boolean(marketIntent(t)));
+  const legacyChoice=incoming?.type==="interactive"||incoming?.type==="button";
+  const awaiting=session?.data?.awaitingTopic===true;
   const greetingOnly=/^(?:(?:oi|ola|bom dia|boa tarde|boa noite)(?: leonardo)?(?: tudo bem)?|tudo bem)[!,.? ]*$/.test(t);
   if((session?.mode||"bot")==="bot"&&!session?.data?.handoffPending&&["menu","assunto","tecnico_nome"].includes(stage)&&(!incoming?.type||incoming.type==="text")&&greetingOnly){
-    result={stage:"assunto",mode:"bot",data:{...(session?.data||{})},reply:OPTIONS};
-  }else if(incoming?.technicalMode && (session?.mode||"bot")==="bot" && !session?.data?.handoffPending && ["menu","tecnico_nome"].includes(stage) && (!incoming?.type || incoming.type==="text") && !isCommercialIntent(t) && !COMPARISON_INTENT.test(t) && !marketIntent(t) && !PAYMENT_INTENT.test(t) && !/^(menu|inicio|reiniciar|0|[1-9]|cancelar|desistir|cancela|humano|atendente|responsavel)$/.test(t) && !/cheiro de queimado|fumaca|faisca|choque eletrico|incendio|vazamento de gas|cheiro (?:forte )?de gas|falar com|nota fiscal|desconto|garantia|parcel|cartao/.test(t)){
+    result={stage:"assunto",mode:"bot",data:{...(session?.data||{}),awaitingTopic:true},reply:OPTIONS};
+  }else if((session?.mode||"bot")==="bot"&&!session?.data?.handoffPending&&awaiting&&stage==="assunto"&&!explicitTopic&&!(legacyChoice&&entryChoice(t)==="refrigeracao")){
     const data={...(session?.data||{})};
-    const name=String(incoming?.text||"").trim();
-    Object.assign(data,contactDetails(name));
-    const greeting=/^(?:oi|ola|bom dia|boa tarde|boa noite|tudo bem|oi tudo bem|ola tudo bem)[!,.? ]*$/i.test(t);
-    if(stage==="tecnico_nome" && !data.cliente && !greeting && !ack.test(t) && /^[\p{L}][\p{L}'’ -]{1,79}$/u.test(name) && !/^(sim|nao|outro assunto|pessoal)$/.test(t))data.cliente=name;
-    result=data.cliente?{stage:"assunto",mode:"bot",data,reply:"Prazer, "+data.cliente.split(" ")[0]+"! 😊 Como posso ajudar você hoje?"}:{stage:"tecnico_nome",mode:"bot",data,reply:"😊 Como posso chamar você? Pode também me contar o que precisa hoje."};
+    if(/^(sim|isso|e sim|ok|certo|obrigad[oa]|beleza)[.! ]*$/.test(t))return {stage,mode:"bot",data,reply:null};
+    result={stage:"outro_assunto",mode:"human",data:{...data,awaitingTopic:false},reply:HANDOFF};
+  }else if(incoming?.technicalMode && (session?.mode||"bot")==="bot" && !session?.data?.handoffPending && ["menu","tecnico_nome"].includes(stage) && (!incoming?.type || incoming.type==="text") && !isCommercialIntent(t) && !COMPARISON_INTENT.test(t) && !marketIntent(t) && !PAYMENT_INTENT.test(t) && !/^(menu|inicio|reiniciar|0|[1-9]|cancelar|desistir|cancela|humano|atendente|responsavel)$/.test(t) && !/cheiro de queimado|fumaca|faisca|choque eletrico|incendio|vazamento de gas|cheiro (?:forte )?de gas|falar com|nota fiscal|desconto|garantia|parcel|cartao/.test(t)){
+    result={stage:"assunto",mode:"bot",data:{...(session?.data||{}),awaitingTopic:true},reply:OPTIONS};
   }else{
     result=advanceCore(stage==="tecnico_nome"?{...session,stage:"menu"}:session,incoming);
   }
@@ -810,7 +812,7 @@ export function advance(session,incoming) {
   }
   if(typeof result?.reply!=="string" || !result.reply.trim())return result;
   const greeted=session?.data?.saudacaoEnviada===true;
-  const data={...(result.data||{}),saudacaoEnviada:true};
+  const data={...(result.data||{}),saudacaoEnviada:true,awaitingTopic:result.reply===OPTIONS};
   let reply=result.reply.replaceAll(welcome+"\n\n","").replaceAll(welcome,"");
   if(!greeted){
     const received=incoming?.receivedAt ? new Date(incoming.receivedAt) : new Date();

@@ -17,7 +17,7 @@ async function callCentral(env,path,body,contentType,timeout,fetcher){
 }
 // Preserve deterministic business flow, safety, quotes, handoffs, and confirmations.
 export function allowsAI(incoming,current,move){
- if(incoming?.type!=="text"||current?.mode!=="bot"||move?.mode!=="bot"||move.order||!move.reply||move.stage!==current.stage)return false;
+ if(current?.data?.awaitingTopic===true||move?.data?.awaitingTopic===true||incoming?.type!=="text"||current?.mode!=="bot"||move?.mode!=="bot"||move.order||!move.reply||move.stage!==current.stage)return false;
  const t=text(incoming.text).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
  return /\b(?:como|por que|porque|qual a diferenca|e nesse caso|e nesse aparelho|e nele|isso inclui|isso funciona|o que inclui|fazem isso)\b/.test(t)&&!/\b(?:preco|valor|quanto|custa|garantia|desconto|agendar|horario|pagamento|confirmar|cancelar|endereco|risco|choque|fumaca|fogo|queimado|vazamento|gas|senha|pix|cartao)\b|\d/.test(t);
 }
