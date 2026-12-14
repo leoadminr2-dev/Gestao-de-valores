@@ -7,8 +7,8 @@ const empty={stage:"menu",mode:"bot",data:{}};
 test("two choices and local time with no repeated greeting",()=>{
  for(const [receivedAt,greet] of [["2026-12-14T11:00:00Z","Bom dia"],["2026-12-14T16:00:00Z","Boa tarde"],["2026-12-14T23:00:00Z","Boa noite"]]){
   const first=advance(empty,{text:"Olá",receivedAt});
-  assert.match(first.reply,new RegExp("^"+greet+"!"));assert.ok(first.reply.includes(OPTIONS));
-  const payload=outboundBody(first.reply);assert.equal(payload.type,"interactive");
+  assert.match(first.reply,new RegExp("^"+greet+"!"));assert.ok(first.reply.includes(OPTIONS));assert.match(first.reply,/Aqui é o atendimento virtual do Leonardo Moreira/);assert.match(first.reply,/Em que posso ajudar\?\s+Aguarde um momento que eu já vou te responder\./);
+  const payload=outboundBody(first.reply);assert.equal(payload.type,"interactive");assert.match(payload.interactive.body.text,/Aguarde um momento que eu já vou te responder/);
   assert.deepEqual(payload.interactive.action.buttons.map(x=>x.reply.title),["Refrigeração","Outros assuntos"]);
   for(const text of ["1","Refrigeração"]){
    const next=advance(first,{text,type:"interactive"});assert.equal(next.stage,"menu");assert.equal(next.mode,"bot");assert.doesNotMatch(next.reply,/^Bom dia|^Boa tarde|^Boa noite/);

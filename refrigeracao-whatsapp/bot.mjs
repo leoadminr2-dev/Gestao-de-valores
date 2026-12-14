@@ -778,7 +778,7 @@ function brazilHour(when=new Date()) {
 export function openingGreeting(when=new Date()) {
   const hour=brazilHour(when);
   const greeting=hour>=5&&hour<12?"Bom dia":hour>=12&&hour<18?"Boa tarde":"Boa noite";
-  return greeting+"! 👋\n\nEu sou o *Romeu*, assistente virtual de atendimento do Leonardo Moreira.";
+  return greeting+"! 👋 Tudo bem?\n\nAqui é o atendimento virtual do Leonardo Moreira.";
 }
 
 export function advance(session,incoming) {

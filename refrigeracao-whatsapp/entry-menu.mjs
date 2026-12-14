@@ -1,5 +1,5 @@
-export const OPTIONS="Em que posso ajudar?\n\n1️⃣ Refrigeração\n2️⃣ Outros assuntos";
-export const HANDOFF="Claro! Só um momento, por favor. Leonardo vai dar continuidade ao seu atendimento por aqui.";
+export const OPTIONS="Em que posso ajudar?\n\nAguarde um momento que eu já vou te responder.\n\n1️⃣ Refrigeração\n2️⃣ Outros assuntos";
+export const HANDOFF="Claro! Aguarde um momento que eu já vou te responder.";
 export function entryChoice(text){
  const t=String(text||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[.!?]+$/,"").trim();
  if(/^(1|refrigeracao|romeu_refrigeracao)$/.test(t))return "refrigeracao";
