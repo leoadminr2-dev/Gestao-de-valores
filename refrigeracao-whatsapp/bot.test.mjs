@@ -264,7 +264,7 @@ test("pergunta direta sobre comprar geladeira recebe saudação identificação 
  const r=advance(empty,{text:"Vc compra geladeira funcionando",receivedAt:"2026-11-23T17:19:00Z"});
  assert.equal(r.stage,"nome");
  assert.match(r.reply,/^Boa tarde! 👋/);
- assert.match(r.reply,/atendimento virtual do Leonardo Moreira/);
+ assert.match(r.reply,/Atendimento virtual do Leonardo Moreira/i);
  assert.match(r.reply,/avali/i);
  assert.match(r.reply,/Como posso chamar você/);
  const name=advance(r,{text:"Paulo",receivedAt:"2026-11-23T17:20:00Z"});
@@ -287,7 +287,7 @@ test("saudação varia com o horário do Rio e ocorre uma só vez",()=>{
 test("instalação citada depois de comprar, endereço fragmentado e horário complementar",()=>{
  let r=empty;
  const send=text=>r=advance(r,{text});
- send("Tô pra comprar meu ar condicionado");assert.match(r.reply,/atendimento virtual/);
+ send("Tô pra comprar meu ar condicionado");assert.match(r.reply,/atendimento virtual/i);
  send("Queria fazer um orçamento de instalação contigo");send("Maria");
  send("Maria");assert.equal(r.stage,"bairro_inicial");
  send("Rua Exemplo");send("12");send("Tanque, Rio de Janeiro");
@@ -325,7 +325,7 @@ test("serviço sem preço pede avaliação antes da conferência",()=>{
 
 test("orçamento genérico esclarece assunto antes de pedir nome e endereço",()=>{
  const hello=advance(empty,{text:"Queria um orçamento"});
- assert.equal(hello.stage,"assunto");assert.match(hello.reply,/Aguarde um momento/);assert.doesNotMatch(hello.reply,/refrigeração/i);
+ assert.equal(hello.stage,"assunto");assert.match(hello.reply,/Aguarde só um momento/);assert.doesNotMatch(hello.reply,/refrigeração/i);
  const personal=advance(hello,{text:"Outro assunto"});assert.equal(personal.stage,"outro_assunto");
  assert.equal(advance(personal,{text:"Bom dia, Léo"}).reply,null);
  const clear=advance(hello,{text:"Preciso instalar um split"});
@@ -461,7 +461,7 @@ test("orientação de compra não cria pedido vazio",()=>{
  for(const text of ["Tem alguma marca que vc indica?","Midea Lite 9000 BTUs 220V","Ela quer comprar esse..."]){r=advance(r,{text});assert.equal(r.order,undefined);assert.doesNotMatch(r.reply,/undefined|CONFIRMAR/);}
 });
 test("RH não é manutenção de aparelho",()=>{
- const r=advance(advance(empty,{text:"Olá"}),{text:"Sou analista do RH do grupo GPS"});assert.equal(r.mode,"human");assert.match(r.reply,/Aguarde um momento/);assert.doesNotMatch(r.reply,/refrigeração/i);
+ const r=advance(advance(empty,{text:"Olá"}),{text:"Sou analista do RH do grupo GPS"});assert.equal(r.mode,"human");assert.equal(r.reply,null);
 });
 test("múltiplos serviços são mantidos para proposta conjunta",()=>{
  const r=advance(empty,{text:"Quero desinstalar um ar condicionado, instalar em outra residência e avaliar uma geladeira"});assert.equal(r.stage,"multiplos_servicos");assert.equal(r.order,undefined);assert.match(r.reply,/mais de um serviço/);

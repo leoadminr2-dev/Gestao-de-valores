@@ -778,7 +778,7 @@ function brazilHour(when=new Date()) {
 export function openingGreeting(when=new Date()) {
   const hour=brazilHour(when);
   const greeting=hour>=5&&hour<12?"Bom dia":hour>=12&&hour<18?"Boa tarde":"Boa noite";
-  return greeting+"! 👋 Tudo bem?\n\nAqui é o atendimento virtual do Leonardo Moreira.";
+  return greeting+"! 👋 Tudo bem?";
 }
 
 export function advance(session,incoming) {
@@ -789,12 +789,14 @@ export function advance(session,incoming) {
   const legacyChoice=incoming?.type==="interactive"||incoming?.type==="button";
   const awaiting=session?.data?.awaitingTopic===true;
   const greetingOnly=/^(?:(?:oi|ola|bom dia|boa tarde|boa noite)(?: leonardo)?(?: tudo bem)?|tudo bem)[!,.? ]*$/.test(t);
-  if((session?.mode||"bot")==="bot"&&!session?.data?.handoffPending&&["menu","assunto","tecnico_nome"].includes(stage)&&(!incoming?.type||incoming.type==="text")&&greetingOnly){
+  if((session?.mode||"bot")==="bot"&&!session?.data?.handoffPending&&awaiting&&stage==="assunto"&&greetingOnly&&session?.data?.saudacaoEnviada===true){
+    return {stage,mode:"bot",data:{...session.data},reply:null};
+  }else if((session?.mode||"bot")==="bot"&&!session?.data?.handoffPending&&["menu","assunto","tecnico_nome"].includes(stage)&&(!incoming?.type||incoming.type==="text")&&greetingOnly){
     result={stage:"assunto",mode:"bot",data:{...(session?.data||{}),awaitingTopic:true},reply:OPTIONS};
   }else if((session?.mode||"bot")==="bot"&&!session?.data?.handoffPending&&awaiting&&stage==="assunto"&&!explicitTopic&&!(legacyChoice&&entryChoice(t)==="refrigeracao")){
     const data={...(session?.data||{})};
     if(/^(sim|isso|e sim|ok|certo|obrigad[oa]|beleza)[.! ]*$/.test(t))return {stage,mode:"bot",data,reply:null};
-    result={stage:"outro_assunto",mode:"human",data:{...data,awaitingTopic:false},reply:HANDOFF};
+    result={stage:"outro_assunto",mode:"human",data:{...data,awaitingTopic:false},reply:null};
   }else if(incoming?.technicalMode && (session?.mode||"bot")==="bot" && !session?.data?.handoffPending && ["menu","tecnico_nome"].includes(stage) && (!incoming?.type || incoming.type==="text") && !isCommercialIntent(t) && !COMPARISON_INTENT.test(t) && !marketIntent(t) && !PAYMENT_INTENT.test(t) && !/^(menu|inicio|reiniciar|0|[1-9]|cancelar|desistir|cancela|humano|atendente|responsavel)$/.test(t) && !/cheiro de queimado|fumaca|faisca|choque eletrico|incendio|vazamento de gas|cheiro (?:forte )?de gas|falar com|nota fiscal|desconto|garantia|parcel|cartao/.test(t)){
     result={stage:"assunto",mode:"bot",data:{...(session?.data||{}),awaitingTopic:true},reply:OPTIONS};
   }else{
@@ -816,7 +818,7 @@ export function advance(session,incoming) {
   let reply=result.reply.replaceAll(welcome+"\n\n","").replaceAll(welcome,"");
   if(!greeted){
     const received=incoming?.receivedAt ? new Date(incoming.receivedAt) : new Date();
-    reply=openingGreeting(received)+(incoming?.technicalMode&&result.reply!==OPTIONS?"\n\n🔧 Nosso responsável técnico está realizando um atendimento neste momento. Vou dar prosseguimento ao seu atendimento por aqui, esclarecer dúvidas, organizar orçamentos e registrar solicitações. 🤝":"")+"\n\n"+reply;
+    reply=openingGreeting(received)+(incoming?.technicalMode&&result.reply!==OPTIONS?"\n\n🔧 Nosso responsável técnico está realizando um atendimento neste momento. Vou dar prosseguimento ao seu atendimento por aqui, esclarecer dúvidas, organizar orçamentos e registrar solicitações. 🤝":"")+"\n\n"+reply+"\n\n_Atendimento virtual do Leonardo Moreira._";
   }
   return {...result,data,reply};
 }

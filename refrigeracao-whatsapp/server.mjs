@@ -183,9 +183,9 @@ async function handleManualReply(phone,at=new Date(),manualEvent=null){
   if(active || shouldPauseForManualReply(existing.rows[0]) || manualPauseState(existing.rows[0]) || (unifiedEnabled()&&existing.rows[0]?.data?.commercialActivated===true&&existing.rows[0]?.mode==="human")){
    if(!active){
     const old=existing.rows[0];
-    const timed=unifiedEnabled()&&(manualPauseState(old)||(old?.mode==="bot"&&!old?.data?.handoffPending));
+    const timed=unifiedEnabled()&&old?.data?.awaitingTopic!==true&&(manualPauseState(old)||(old?.mode==="bot"&&!old?.data?.handoffPending));
     if(timed)await db.query("UPDATE wa_sessions SET mode='human',data=data||jsonb_build_object('manualPauseUntil',(now()+interval '10 minutes')::text),updated_at=now() WHERE phone=$1",[phone]);
-    else await db.query("UPDATE wa_sessions SET mode='human',updated_at=now() WHERE phone=$1",[phone]);
+    else await db.query("UPDATE wa_sessions SET mode='human',data=data-'manualPauseUntil',updated_at=now() WHERE phone=$1",[phone]);
    }
    if(unifiedEnabled()&&manualEvent?.id&&manualEvent?.text&&existing.rows[0]?.data?.commercialActivated===true){
     await db.query("SAVEPOINT romeu_manual_history");

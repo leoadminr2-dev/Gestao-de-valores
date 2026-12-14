@@ -1,4 +1,4 @@
-export const OPTIONS="Em que posso ajudar?\n\nAguarde um momento que eu já vou te responder.";
+export const OPTIONS="Em que posso ajudar?\n\nAguarde só um momento, que já vou te responder.";
 export const HANDOFF="Claro! Aguarde um momento que eu já vou te responder.";
 export function entryChoice(text){
  const t=String(text||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[.!?]+$/,"").trim();

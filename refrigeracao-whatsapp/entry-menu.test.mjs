@@ -8,8 +8,8 @@ test("neutral greeting at local time without menus or business topic",()=>{
  for(const [receivedAt,greet] of [["2026-12-14T11:00:00Z","Bom dia"],["2026-12-14T16:00:00Z","Boa tarde"],["2026-12-14T23:00:00Z","Boa noite"]]){
   const first=advance(empty,{text:"Olá",receivedAt});
   assert.match(first.reply,new RegExp("^"+greet+"!"));assert.ok(first.reply.includes(OPTIONS));
-  assert.match(first.reply,/Aqui é o atendimento virtual do Leonardo Moreira/);
-  assert.match(first.reply,/Em que posso ajudar\?\s+Aguarde um momento que eu já vou te responder\./);
+  assert.match(first.reply,/Atendimento virtual do Leonardo Moreira/);
+  assert.match(first.reply,/Em que posso ajudar\?\s+Aguarde só um momento, que já vou te responder\.\s+_Atendimento virtual do Leonardo Moreira\._$/);
   assert.doesNotMatch(first.reply,/refrigeração|outros assuntos|1️⃣|2️⃣/i);
   assert.equal(outboundBody(first.reply).type,"text");
   const direct=advance(empty,{text:"Preciso instalar um split",receivedAt});assert.equal(direct.stage,"nome");
@@ -21,7 +21,7 @@ test("personal or ambiguous followups do not trigger commercial menus or orders"
  const first=advance(empty,{text:"Oi"});
  for(const text of ["Quero conversar sobre trabalho","Quero consertar meu carro","Quero comprar um carro","Outros assuntos","2"]){
   const next=advance(first,{text});
-  assert.equal(next.mode,"human");assert.equal(next.stage,"outro_assunto");assert.equal(next.reply,HANDOFF);assert.equal(next.order,undefined);
+  assert.equal(next.mode,"human");assert.equal(next.stage,"outro_assunto");assert.equal(next.reply,null);assert.equal(next.order,undefined);
   assert.equal(advance(next,{text:"Quero falar com Leonardo"}).reply,null);
  }
  const ack=advance(first,{text:"Sim"});assert.equal(ack.reply,null);
@@ -34,4 +34,14 @@ test("legacy buttons remain readable, but all new replies are text",()=>{
   const event=relevantYCloudEvent({id:"evt_button_123",type:"whatsapp.inbound_message.received",whatsappInboundMessage:message},"+5521000000000");
   assert.equal(event.text,title);
  }
+});
+
+test("repeated greeting and acknowledgements remain silent after neutral welcome",()=>{
+ const first=advance(empty,{text:"Oi"});
+ for(const text of ["Oi","Boa tarde","Tudo bem","Ok","Sim"]){
+  const next=advance(first,{text});assert.equal(next.reply,null);assert.equal(next.mode,"bot");
+ }
+ const handoff=advance(first,{text:"Preciso conversar sobre trabalho"});
+ assert.equal(handoff.mode,"human");assert.equal(handoff.reply,null);
+ assert.equal(advance(handoff,{text:"Mais uma pergunta"}).reply,null);
 });

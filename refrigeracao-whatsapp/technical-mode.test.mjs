@@ -42,7 +42,7 @@ test("manual reply cancelling a claimed message prevents sending",async()=>{
 import {advance} from "./bot.mjs";
 test("modo tecnico segue atendimento de venda da captura de tela",()=>{
  const a=advance({stage:"menu",mode:"bot",data:{}},{text:"https://facebook.com/marketplace/item/123",technicalMode:true});
- assert.match(a.reply,/Aguarde um momento/);
+ assert.match(a.reply,/Aguarde só um momento/);
  assert.doesNotMatch(a.reply,/refrigeração|Como posso chamar|realizando um atendimento/i);
  const b=advance(a,{text:"Tenho uma máquina para vender",technicalMode:true});
  assert.equal(b.data.servico,"Venda de equipamento");

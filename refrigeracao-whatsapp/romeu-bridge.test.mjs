@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {allowsAI,safeAudioLink,contextualAnswer,commercialAudio} from "./romeu-bridge.mjs";
-const current={stage:"necessidade",mode:"bot"},move={...current,reply:"Como posso ajudar?"};
+const current={data:{saudacaoEnviada:true},stage:"necessidade",mode:"bot"},move={...current,reply:"Como posso ajudar?"};
 const env={ROMEU_UNIFIED_AI_ENABLED:"true",ROMEU_INTERNAL_SECRET:"x".repeat(64),YCLOUD_API_KEY:"mock"};
 test("context only supplements safe unchanged stages",()=>{
  assert.equal(allowsAI({type:"text",text:"E nesse caso, como funciona?"},current,move),true);

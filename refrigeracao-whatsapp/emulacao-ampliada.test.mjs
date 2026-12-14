@@ -46,7 +46,7 @@ test("matriz ampla: identificar o serviço correto sem presumir tipo de aparelho
   for(const [text,expected] of classification){
     const r=request(text);
     assert.equal(r.data.servico,expected,text+" -> "+r.stage);
-    assert.match(r.reply,/atendimento virtual do Leonardo Moreira/,text);
+    assert.match(r.reply,/Atendimento virtual do Leonardo Moreira/i,text);
     assert.doesNotMatch(r.reply,/solicitação recebida!|visita agendada/i,text);
   }
 });
