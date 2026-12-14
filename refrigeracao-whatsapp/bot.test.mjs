@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {advance,price,closingMessage} from "./bot.mjs";
 const empty={stage:"menu",mode:"bot",data:{}};
-test("boas-vindas não anunciam preços",()=>{const r=advance(empty,{text:"olá"});assert.match(r.reply,/atendimento automático/);assert.doesNotMatch(r.reply,/R\$\s*\d/);});
+test("boas-vindas não anunciam preços",()=>{const r=advance(empty,{text:"olá"});assert.match(r.reply,/Em que posso ajudar/);assert.doesNotMatch(r.reply,/R\$\s*\d/);});
 test("consultas explícitas mostram somente valores iniciais",()=>{assert.match(price("preço limpeza"),/R\$ 280/);assert.match(price("troca compressor"),/R\$ 550/);});
 test("solicitação exige consentimento",()=>{
  let r=advance(empty,{text:"1"});assert.equal(r.stage,"ar_escolha");
@@ -264,7 +264,7 @@ test("pergunta direta sobre comprar geladeira recebe saudação identificação 
  const r=advance(empty,{text:"Vc compra geladeira funcionando",receivedAt:"2026-11-23T17:19:00Z"});
  assert.equal(r.stage,"nome");
  assert.match(r.reply,/^Boa tarde! 👋/);
- assert.match(r.reply,/assistente virtual da Leonardo Moreira Refrigeração/);
+ assert.match(r.reply,/assistente virtual de atendimento do Leonardo Moreira/);
  assert.match(r.reply,/avali/i);
  assert.match(r.reply,/Como posso chamar você/);
  const name=advance(r,{text:"Paulo",receivedAt:"2026-11-23T17:20:00Z"});
@@ -287,7 +287,7 @@ test("saudação varia com o horário do Rio e ocorre uma só vez",()=>{
 test("instalação citada depois de comprar, endereço fragmentado e horário complementar",()=>{
  let r=empty;
  const send=text=>r=advance(r,{text});
- send("Tô pra comprar meu ar condicionado");assert.match(r.reply,/automático/);
+ send("Tô pra comprar meu ar condicionado");assert.match(r.reply,/assistente virtual/);
  send("Queria fazer um orçamento de instalação contigo");send("Maria");
  send("Maria");assert.equal(r.stage,"bairro_inicial");
  send("Rua Exemplo");send("12");send("Tanque, Rio de Janeiro");
@@ -325,7 +325,7 @@ test("serviço sem preço pede avaliação antes da conferência",()=>{
 
 test("orçamento genérico esclarece assunto antes de pedir nome e endereço",()=>{
  const hello=advance(empty,{text:"Queria um orçamento"});
- assert.equal(hello.stage,"assunto");assert.match(hello.reply,/sobre refrigeração/);
+ assert.equal(hello.stage,"assunto");assert.match(hello.reply,/Refrigeração/);
  const personal=advance(hello,{text:"Outro assunto"});assert.equal(personal.stage,"outro_assunto");
  assert.equal(advance(personal,{text:"Bom dia, Léo"}).reply,null);
  const clear=advance(hello,{text:"Preciso instalar um split"});

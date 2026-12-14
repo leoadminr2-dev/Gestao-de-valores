@@ -2,6 +2,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import pg from "pg";
 import {advance,closingMessage} from "./bot.mjs";
+import {inboundButtonText,outboundBody} from "./entry-menu.mjs";
 import {shouldHandleMessage,isProtectedPhone,shouldPauseForManualReply,manualPauseState} from "./selective.mjs";
 import {appReplyPhones} from "./coexistence.mjs";
 import {verifyYCloudSignature,relevantYCloudEvent} from "./ycloud.mjs";
@@ -72,8 +73,7 @@ async function readBody(req){
 }
 function msgText(m){
  if(m?.type==="text")return m?.text?.body||"";
- if(m?.type==="interactive")return m?.interactive?.button_reply?.title||m?.interactive?.list_reply?.title||"";
- if(m?.type==="button")return m?.button?.text||"";
+ if(["interactive","button"].includes(m?.type))return inboundButtonText(m)||String(m?.text?.body||"");
  return "";
 }
 async function handleInbound(message){
@@ -156,7 +156,7 @@ async function handleInbound(message){
   }
   await db.query("UPDATE wa_sessions SET stage=$2,mode=$3,data=$4,last_message_at=now(),updated_at=now() WHERE phone=$1",[phone,move.stage,persistedMode,JSON.stringify(persistedData)]);
   if(reply&&unifiedEnabled()&&flowSession.data?.saudacaoEnviada!==true&&move.data?.saudacaoEnviada===true)
-   reply+="\n\nUsamos o histórico do atendimento e inteligência artificial para ajudar você. Saiba mais: https://leonardo-refrigeracao-whatsapp.onrender.com/privacidade";
+   reply+="\n\nPrivacidade: https://leonardo-refrigeracao-whatsapp.onrender.com/privacidade";
   if(reply)await db.query("INSERT INTO wa_outbound (incoming_message_id,phone,message) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",[messageId,phone,reply]);
   if(unifiedEnabled()&&(incoming.text||reply)){
    await db.query("SAVEPOINT romeu_history");
@@ -308,25 +308,20 @@ async function syncOrders(){
  }
 }
 async function sendMessage(phone,message){
- if(ycloudReady){
-  const to="+"+phone;
-  const response=await fetch("https://api.ycloud.com/v2/whatsapp/messages",{
-   method:"POST",
-   headers:{"X-API-Key":YCLOUD_API_KEY,"content-type":"application/json"},
-   body:JSON.stringify({from:YCLOUD_SENDER_NUMBER,to,type:"text",text:{body:message}}),
-   signal:AbortSignal.timeout(16000)
+ const payload=outboundBody(message);
+ const send=async(body)=>{
+  if(ycloudReady)return fetch("https://api.ycloud.com/v2/whatsapp/messages",{
+   method:"POST",headers:{"X-API-Key":YCLOUD_API_KEY,"content-type":"application/json"},
+   body:JSON.stringify({from:YCLOUD_SENDER_NUMBER,to:"+"+phone,...body}),signal:AbortSignal.timeout(16000)
   });
-  if(!response.ok)throw new Error("YCLOUD_SEND_"+response.status);
-  return;
- }
- const url="https://graph.facebook.com/"+API_VERSION+"/"+encodeURIComponent(PHONE_NUMBER_ID)+"/messages";
- const response=await fetch(url,{
-  method:"POST",
-  headers:{"authorization":"Bearer "+ACCESS_TOKEN,"content-type":"application/json"},
-  body:JSON.stringify({messaging_product:"whatsapp",to:phone,type:"text",text:{preview_url:false,body:message}}),
-  signal:AbortSignal.timeout(15000)
- });
- if(!response.ok)throw new Error("META_SEND_"+response.status);
+  return fetch("https://graph.facebook.com/"+API_VERSION+"/"+encodeURIComponent(PHONE_NUMBER_ID)+"/messages",{
+   method:"POST",headers:{"authorization":"Bearer "+ACCESS_TOKEN,"content-type":"application/json"},
+   body:JSON.stringify({messaging_product:"whatsapp",to:phone,...body}),signal:AbortSignal.timeout(15000)
+  });
+ };
+ let response=await send(payload);
+ if(payload.type==="interactive"&&[400,422].includes(response.status))response=await send({type:"text",text:{body:message}});
+ if(!response.ok)throw new Error((ycloudReady?"YCLOUD_SEND_":"META_SEND_")+response.status);
 }
 async function sendOutbox(){
  if(!metaReady&&!ycloudReady)return;

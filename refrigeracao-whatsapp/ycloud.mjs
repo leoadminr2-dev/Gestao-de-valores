@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import {inboundButtonText} from "./entry-menu.mjs";
 
 // Official YCloud webhook format: YCloud-Signature: t=<unix-seconds>,s=<sha256-hex>
 // Signature = HMAC_SHA256(secret, timestamp + "." + rawRequestBody)
@@ -23,7 +24,7 @@ export function relevantYCloudEvent(event,businessNumber,{allTypes=false}={}) {
   const customer=phone(msg.from);
   if(customer.length<10||customer.length>15||customer===sender)return null;
   if(!["text","image","video","interactive","button"].includes(msg.type)&&!(allTypes&&["audio","document","sticker","location","contacts","reaction","unsupported","order"].includes(msg.type)))return null;
-  const text=msg.type==="text"?String(msg.text?.body||""):"";
+  const text=msg.type==="text"?String(msg.text?.body||""):["interactive","button"].includes(msg.type)?inboundButtonText(msg):"";
   let media;
   if(["image","video","audio"].includes(msg.type)){
    const m=msg[msg.type]||{},link=String(m.link||""),id=String(m.id||"");

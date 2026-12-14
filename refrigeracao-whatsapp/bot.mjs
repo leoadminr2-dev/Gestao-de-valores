@@ -1,4 +1,5 @@
 import {isCommercialIntent} from "./selective.mjs";
+import {OPTIONS,HANDOFF,entryChoice} from "./entry-menu.mjs";
 // Atendimento empático e guiado da Leonardo Moreira Refrigeração.
 // O bot nunca confirma preço final, visita, contrato ou compra sem avaliação do responsável.
 export const PLATFORM_URL = "https://headless-qqhigtkprnz-leoadminr2-140a.wix-site-host.com/";
@@ -535,6 +536,7 @@ function advanceCore(session, incoming) {
   const raw=String(incoming?.text||"").trim().slice(0,1000),t=norm(raw);
   if(/^(menu|inicio|reiniciar|0)$/.test(t))return {stage:"menu",mode:"bot",data:{},reply:MENU};
   if(mode==="human" || data.handoffPending === true)return {stage,mode,data,reply:null};
+  if(["menu","assunto"].includes(stage)&&/^(outros? assuntos?|romeu_outros|pessoal)$/.test(t))return {stage:"outro_assunto",mode:"human",data,reply:HANDOFF};
   if((!["endereco_final","ajustar_endereco","bairro_inicial","endereco"].includes(stage) && /^(5|9)$/.test(t)) || /^(humano|atendente|responsavel|(?:quero|preciso|gostaria de|posso|poderia)?\s*falar com (?:o )?(?:leonardo|responsavel|tecnico|atendente)|pessoa de verdade|atendimento humano)$/.test(t))
     return human(stage,data);
   if(/^(cancelar|desistir|cancela)$/.test(t))
@@ -653,8 +655,8 @@ function advanceCore(session, incoming) {
   if(["menu","assunto","eletro_escolha","mercado"].includes(stage) && marketIntent(t))
     return orderFlow(marketIntent(t),data,{guided:false,relato:[data.relato,raw].filter(Boolean).join(" ").slice(-800)});
   if(stage==="assunto"){
-    if(/^(nao\b|outro\b|pessoal\b)/.test(t))
-      return {stage:"outro_assunto",mode,data:{},reply:"Tudo bem! Vou deixar a conversa para o Leonardo."};
+    if(entryChoice(t)==="outros")return {stage:"outro_assunto",mode:"human",data:{...data},reply:HANDOFF};
+    if(entryChoice(t)==="refrigeracao")return {stage:"menu",mode:"bot",data:{...data},reply:MENU};
     if(/^(sim|isso|e sim)[.! ]*$/.test(t))
       return {stage,mode,data,reply:"Perfeito! Qual equipamento ou serviço precisa de atendimento? Pode contar o que está acontecendo."};
     if(statedTopic){
@@ -662,7 +664,7 @@ function advanceCore(session, incoming) {
       if(service)return beginService(data,raw,service,false);
       return initialIntent(t,data) || {stage,mode,data,reply:"Qual serviço você procura para esse equipamento: instalação, manutenção ou higienização?"};
     }
-    return {stage,mode,data,reply:"Seu contato é sobre refrigeração? Pode responder SIM, OUTRO ASSUNTO ou contar o que precisa."};
+    return {stage,mode,data,reply:OPTIONS};
   }
   if(stage==="encerrado"){
     if(ack.test(t)||t==="sim")return {stage,mode,data,reply:null};
@@ -673,7 +675,7 @@ function advanceCore(session, incoming) {
   if(data.guided)return guidedStep(stage,data,raw,t);
   if(stage==="menu" && !/^\d+$/.test(t) && !/contrato|empresa|residencial|protocolo|acompanhar|quero vender|quero comprar|agendar online/.test(t)){
     if(ack.test(t))return {stage,mode,data,reply:null};
-    if(!statedTopic)return {stage:"assunto",mode,data,reply:"Para falar sobre refrigeração, conte qual equipamento ou serviço você procura. Se for outro assunto, responda *OUTRO ASSUNTO*."};
+    if(!statedTopic)return {stage:"assunto",mode,data,reply:OPTIONS};
     return beginService(data,raw,serviceType(t),true);
   }
   if(/preco|valor|quanto custa|quanto fica|orcamento|quanto cobram/.test(t))
@@ -776,14 +778,17 @@ function brazilHour(when=new Date()) {
 export function openingGreeting(when=new Date()) {
   const hour=brazilHour(when);
   const greeting=hour>=5&&hour<12?"Bom dia":hour>=12&&hour<18?"Boa tarde":"Boa noite";
-  return greeting+"! 👋\n\nSou o *Romeu, assistente virtual da Leonardo Moreira Refrigeração*. Este é nosso atendimento automático, acompanhado pelo técnico Leonardo.";
+  return greeting+"! 👋\n\nEu sou o *Romeu*, assistente virtual de atendimento do Leonardo Moreira.";
 }
 
 export function advance(session,incoming) {
   let result;
   const t=norm(incoming?.text);
   const stage=session?.stage||"menu";
-  if(incoming?.technicalMode && (session?.mode||"bot")==="bot" && !session?.data?.handoffPending && ["menu","tecnico_nome"].includes(stage) && (!incoming?.type || incoming.type==="text") && !isCommercialIntent(t) && !COMPARISON_INTENT.test(t) && !marketIntent(t) && !PAYMENT_INTENT.test(t) && !/^(menu|inicio|reiniciar|0|[1-9]|cancelar|desistir|cancela|humano|atendente|responsavel)$/.test(t) && !/cheiro de queimado|fumaca|faisca|choque eletrico|incendio|vazamento de gas|cheiro (?:forte )?de gas|falar com|nota fiscal|desconto|garantia|parcel|cartao/.test(t)){
+  const greetingOnly=/^(?:(?:oi|ola|bom dia|boa tarde|boa noite)(?: leonardo)?(?: tudo bem)?|tudo bem)[!,.? ]*$/.test(t);
+  if((session?.mode||"bot")==="bot"&&!session?.data?.handoffPending&&["menu","assunto","tecnico_nome"].includes(stage)&&(!incoming?.type||incoming.type==="text")&&greetingOnly){
+    result={stage:"assunto",mode:"bot",data:{...(session?.data||{})},reply:OPTIONS};
+  }else if(incoming?.technicalMode && (session?.mode||"bot")==="bot" && !session?.data?.handoffPending && ["menu","tecnico_nome"].includes(stage) && (!incoming?.type || incoming.type==="text") && !isCommercialIntent(t) && !COMPARISON_INTENT.test(t) && !marketIntent(t) && !PAYMENT_INTENT.test(t) && !/^(menu|inicio|reiniciar|0|[1-9]|cancelar|desistir|cancela|humano|atendente|responsavel)$/.test(t) && !/cheiro de queimado|fumaca|faisca|choque eletrico|incendio|vazamento de gas|cheiro (?:forte )?de gas|falar com|nota fiscal|desconto|garantia|parcel|cartao/.test(t)){
     const data={...(session?.data||{})};
     const name=String(incoming?.text||"").trim();
     Object.assign(data,contactDetails(name));
@@ -809,7 +814,7 @@ export function advance(session,incoming) {
   let reply=result.reply.replaceAll(welcome+"\n\n","").replaceAll(welcome,"");
   if(!greeted){
     const received=incoming?.receivedAt ? new Date(incoming.receivedAt) : new Date();
-    reply=openingGreeting(received)+(incoming?.technicalMode?"\n\n🔧 Nosso responsável técnico está realizando um atendimento neste momento. Vou dar prosseguimento ao seu atendimento por aqui, esclarecer dúvidas, organizar orçamentos e registrar solicitações. 🤝":"")+"\n\n"+reply;
+    reply=openingGreeting(received)+(incoming?.technicalMode&&result.reply!==OPTIONS?"\n\n🔧 Nosso responsável técnico está realizando um atendimento neste momento. Vou dar prosseguimento ao seu atendimento por aqui, esclarecer dúvidas, organizar orçamentos e registrar solicitações. 🤝":"")+"\n\n"+reply;
   }
   return {...result,data,reply};
 }
