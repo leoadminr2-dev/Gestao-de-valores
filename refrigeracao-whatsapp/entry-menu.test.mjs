@@ -45,3 +45,21 @@ test("repeated greeting and acknowledgements remain silent after neutral welcome
  assert.equal(handoff.mode,"human");assert.equal(handoff.reply,null);
  assert.equal(advance(handoff,{text:"Mais uma pergunta"}).reply,null);
 });
+
+test("regression: customer requests visit and then describes split and window drain separately",()=>{
+ const greeting=advance(empty,{text:"Olá"});
+ const first=advance(greeting,{text:"Gostaria de informações sobre possibilidade de visita e reparos em dois aparelhos..."});
+ assert.equal(first.mode,"bot");assert.equal(first.stage,"assunto");assert.equal(first.reply,null);assert.equal(first.data.awaitingTopic,true);
+ const detail=advance(first,{text:"Um Split (Vazamento de gás) e um Consul Janela (ajuste de dreno)."});
+ assert.equal(detail.mode,"bot");assert.equal(detail.stage,"multiplos_servicos");assert.equal(detail.order,undefined);
+ assert.match(detail.reply,/split/i);assert.match(detail.reply,/dreno/i);assert.match(detail.reply,/bairro/i);assert.match(detail.reply,/desligado/i);
+ assert.match(detail.data.relato,/visita e reparos/);
+ const next=advance(detail,{text:"Irajá, no mesmo endereço"});
+ assert.equal(next.mode,"human");assert.equal(next.order,undefined);
+});
+test("unclear request never turns personal topics into refrigeration",()=>{
+ const greeting=advance(empty,{text:"Oi"});
+ for(const text of ["Preciso de reparos no carro","Gostaria de conversar sobre trabalho","Preciso consertar meu celular"]){
+  const r=advance(greeting,{text});assert.equal(r.mode,"human");assert.equal(r.reply,null);
+ }
+});

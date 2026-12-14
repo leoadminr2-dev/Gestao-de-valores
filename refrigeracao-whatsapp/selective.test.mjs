@@ -120,3 +120,8 @@ test("compra e venda de equipamento ativam o atendimento comercial",()=>{
   assert.equal(isCommercialIntent(text),true,text);
 });
 
+
+test("lead with plural repairs and equipment details is recognized",()=>{
+ assert.equal(isCommercialIntent("Gostaria de informações sobre possibilidade de visita e reparos em dois aparelhos"),true);
+ assert.equal(isCommercialIntent("Um Split (Vazamento de gás) e um Consul Janela (ajuste de dreno)."),true);
+});

@@ -541,6 +541,9 @@ function advanceCore(session, incoming) {
     return human(stage,data);
   if(/^(cancelar|desistir|cancela)$/.test(t))
     return {stage:"menu",mode:"bot",data:{},reply:"Tudo bem, sem problema. Não registrei nenhum novo pedido.\n\n"+MENU};
+  if(["menu","assunto","nome","necessidade"].includes(stage)&&/\bsplit\b/.test(t)&&/\bjanela\b/.test(t)&&/\b(?:dreno|drenagem|escoamento)\b/.test(t)&&/\b(?:vazamento|vazando|falta de gas|perda de gas)\b/.test(t)&&!/\b(?:fumaca|faisca|incendio|choque|cheiro forte|cheiro de queimado)\b/.test(t)){
+    return {stage:"multiplos_servicos",mode:"bot",data:{...data,guided:false,servico:"Manutenção e consertos",relato:[data.relato,raw].filter(Boolean).join(" ").slice(-1600)},reply:"Claro! Podemos avaliar os dois aparelhos. No split, precisamos localizar o vazamento e corrigir a causa antes de avaliar a reposição do fluido refrigerante. Por segurança, mantenha o aparelho desligado até a avaliação e evite fontes de ignição. No aparelho de janela, vamos verificar o dreno e as condições da instalação.\n\nEm qual bairro será o atendimento? Os dois aparelhos ficam no mesmo endereço?"};
+  }
   if(/cheiro de queimado|fumaca|faisca|choque eletrico|principio de incendio|cheiro (?:forte )?de gas|vazamento de gas|r600a.*vazando/.test(t))
     return {stage,mode:"human",data,reply:"⚠️ *Prioridade: segurança.* Pare de utilizar o equipamento. Se houver suspeita de vazamento de gás refrigerante, afaste fontes de chama e evite acionar interruptores próximos. Se for seguro, interrompa a alimentação elétrica; em caso de fumaça, fogo ou risco imediato, acione a emergência. Não tente abrir ou reparar o aparelho. Vou direcionar seu relato ao Leonardo."};
   if (COMPARISON_INTENT.test(t)) return {stage,mode,data,reply:COMPARISON_REPLY};
@@ -796,6 +799,9 @@ export function advance(session,incoming) {
   }else if((session?.mode||"bot")==="bot"&&!session?.data?.handoffPending&&awaiting&&stage==="assunto"&&!explicitTopic&&!(legacyChoice&&entryChoice(t)==="refrigeracao")){
     const data={...(session?.data||{})};
     if(/^(sim|isso|e sim|ok|certo|obrigad[oa]|beleza)[.! ]*$/.test(t))return {stage,mode:"bot",data,reply:null};
+    if(/\b(?:visitas?|reparos?|aparelhos?|equipamentos?|consertos?|assistencia tecnica|avaliacao tecnica|manutencao)\b/.test(t)&&!/\b(?:carros?|motos?|automoveis?|veiculos?|emprego|trabalho|rh|computadores?|celulares?|televisores?|televisao)\b/.test(t)){
+      return {stage:"assunto",mode:"bot",data:{...data,awaitingTopic:true,relato:[data.relato,String(incoming?.text||"")].filter(Boolean).join(" ").slice(-1600)},reply:null};
+    }
     result={stage:"outro_assunto",mode:"human",data:{...data,awaitingTopic:false},reply:null};
   }else if(incoming?.technicalMode && (session?.mode||"bot")==="bot" && !session?.data?.handoffPending && ["menu","tecnico_nome"].includes(stage) && (!incoming?.type || incoming.type==="text") && !isCommercialIntent(t) && !COMPARISON_INTENT.test(t) && !marketIntent(t) && !PAYMENT_INTENT.test(t) && !/^(menu|inicio|reiniciar|0|[1-9]|cancelar|desistir|cancela|humano|atendente|responsavel)$/.test(t) && !/cheiro de queimado|fumaca|faisca|choque eletrico|incendio|vazamento de gas|cheiro (?:forte )?de gas|falar com|nota fiscal|desconto|garantia|parcel|cartao/.test(t)){
     result={stage:"assunto",mode:"bot",data:{...(session?.data||{}),awaitingTopic:true},reply:OPTIONS};
