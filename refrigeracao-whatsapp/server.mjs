@@ -155,8 +155,6 @@ async function handleInbound(message){
    reply=closingMessage(protocol);
   }
   await db.query("UPDATE wa_sessions SET stage=$2,mode=$3,data=$4,last_message_at=now(),updated_at=now() WHERE phone=$1",[phone,move.stage,persistedMode,JSON.stringify(persistedData)]);
-  if(reply&&unifiedEnabled()&&flowSession.data?.saudacaoEnviada!==true&&move.data?.saudacaoEnviada===true)
-   reply+="\n\nPrivacidade: https://leonardo-refrigeracao-whatsapp.onrender.com/privacidade";
   if(reply)await db.query("INSERT INTO wa_outbound (incoming_message_id,phone,message) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",[messageId,phone,reply]);
   if(unifiedEnabled()&&(incoming.text||reply)){
    await db.query("SAVEPOINT romeu_history");

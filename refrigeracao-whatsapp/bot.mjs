@@ -824,7 +824,7 @@ export function advance(session,incoming) {
   let reply=result.reply.replaceAll(welcome+"\n\n","").replaceAll(welcome,"");
   if(!greeted){
     const received=incoming?.receivedAt ? new Date(incoming.receivedAt) : new Date();
-    reply=openingGreeting(received)+(incoming?.technicalMode&&result.reply!==OPTIONS?"\n\n🔧 Nosso responsável técnico está realizando um atendimento neste momento. Vou dar prosseguimento ao seu atendimento por aqui, esclarecer dúvidas, organizar orçamentos e registrar solicitações. 🤝":"")+"\n\n"+reply+"\n\n_Atendimento virtual do Leonardo Moreira._";
+    reply=openingGreeting(received)+(incoming?.technicalMode&&result.reply!==OPTIONS?"\n\n🔧 Nosso responsável técnico está realizando um atendimento neste momento. Vou dar prosseguimento ao seu atendimento por aqui, esclarecer dúvidas, organizar orçamentos e registrar solicitações. 🤝":"")+"\n\n"+reply;
   }
   return {...result,data,reply};
 }

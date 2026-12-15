@@ -260,11 +260,11 @@ test("venda aceita preço a combinar",()=>{
  assert.equal(r.data.valorNegociavel,"A combinar");
 });
 
-test("pergunta direta sobre comprar geladeira recebe saudação identificação e próxima pergunta",()=>{
+test("pergunta direta sobre comprar geladeira recebe saudação sem rodapé e próxima pergunta",()=>{
  const r=advance(empty,{text:"Vc compra geladeira funcionando",receivedAt:"2026-11-23T17:19:00Z"});
  assert.equal(r.stage,"nome");
  assert.match(r.reply,/^Boa tarde! 👋/);
- assert.match(r.reply,/Atendimento virtual do Leonardo Moreira/i);
+ assert.doesNotMatch(r.reply,/Atendimento virtual do Leonardo Moreira|Privacidade:/i);
  assert.match(r.reply,/avali/i);
  assert.match(r.reply,/Como posso chamar você/);
  const name=advance(r,{text:"Paulo",receivedAt:"2026-11-23T17:20:00Z"});
@@ -287,7 +287,7 @@ test("saudação varia com o horário do Rio e ocorre uma só vez",()=>{
 test("instalação citada depois de comprar, endereço fragmentado e horário complementar",()=>{
  let r=empty;
  const send=text=>r=advance(r,{text});
- send("Tô pra comprar meu ar condicionado");assert.match(r.reply,/atendimento virtual/i);
+ send("Tô pra comprar meu ar condicionado");assert.doesNotMatch(r.reply,/atendimento virtual|Privacidade:/i);
  send("Queria fazer um orçamento de instalação contigo");send("Maria");
  send("Maria");assert.equal(r.stage,"bairro_inicial");
  send("Rua Exemplo");send("12");send("Tanque, Rio de Janeiro");
