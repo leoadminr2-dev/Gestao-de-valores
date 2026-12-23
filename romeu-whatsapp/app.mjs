@@ -429,7 +429,7 @@ const bad=m=>{throw new Error('GIG '+m)};
 const assert=(x,m)=>{if(!x)bad(m)};
 function plan(s,txt,role,review=null){
  const t=clean(txt),date=[...t.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g)],shift=[...t.matchAll(/TURNO\s+(MANHA|TARDE|NOITE|MADRUGADA)\b/g)]
- assert(date.length===1&&shift.length===1,'Envie um turno por vez com data completa.')
+ assert(date.length>=1&&new Set(date.map(x=>[+x[1],+x[2],+x[3]].join('/'))).size===1&&shift.length>=1&&new Set(shift.map(x=>x[1]==='MADRUGADA'?'NOITE':x[1])).size===1,'Confira as datas e os turnos dos informativos encaminhados.')
  const [,d,m,y]=date[0],day=+d,dt=new Date(Date.UTC(+y,+m-1,day)),turn=shift[0][1]==='MADRUGADA'?'NOITE':shift[0][1],key=keyOf(day,turn)
  assert(s.month===y+'-'+m.padStart(2,'0')&&day>0&&dt.getUTCDate()===day,'Confira a data e o mês aberto pela gestão.')
  assert(!role.turn||role.turn===turn,'Este turno não está no seu cadastro.')
