@@ -438,7 +438,7 @@ function plan(s,txt,role,review=null){
  assert(!w||w[1]===wd,'Dia da semana divergente. Confira a data e reenvie.')
  let parity=day%2?'IMPAR':'PAR',p=t.match(/PLANTAO\s+(IMPAR|PAR)\b/)
  assert(!p||p[1]===parity,'Confira o plantão par ou ímpar.')
- assert(!s.done[key],'Este turno já foi registrado. Para retificar, procure a gestão.')
+ assert(!s.closed?.[day],'Dia fechado. Consulte a gestão.');assert(!s.done[key],'Este turno já foi registrado. Para retificar, procure a gestão.')
  let totals={},items=[],cat=''
  for(let raw of t.split('\n')){
   let l=raw.replace(/^[^A-Z0-9@]+/,'').trim()
@@ -452,7 +452,8 @@ function plan(s,txt,role,review=null){
   items.push([cat,l.split('(')[0].trim()])
  }
  for(let k of new Set(['FN','FO',...Object.keys(totals)]))assert(totals[k]===items.filter(i=>i[0]===k).length,'Confira o total e os nomes em '+({FN:'Faltas',FO:'Folgas',FJ:'Atestados'})[k]+'.')
- const eligible=s.rows.filter(r=>(!r.exitDay||day<r.exitDay)&&(!r.start||day>=r.start)&&r.parity!=='FORA')
+ const projected=s.rows.map(r=>{if(!r.manual?.[day])return r;let days=r.days.slice();days[day-1]=r.manual[day].code;return {...r,days}})
+ const eligible=projected.filter(r=>(!r.exitDay||day<r.exitDay)&&(!r.start||day>=r.start)&&r.parity!=='FORA')
  const elsewhere=new Set(Object.values(s.done).filter(v=>v.day===day).flatMap(v=>Object.keys(v.map).map(Number)))
  const team=eligible.filter(r=>r.turn===turn&&!elsewhere.has(r.id)&&(!r.parity||r.parity===parity||r.parity==='?'))
  const needs=team.filter(r=>r.parity==='?'&&!['in','out'].includes(review?.assignment?.[r.id])),checks=[],extra=[],warnings=[]
@@ -490,40 +491,61 @@ function plan(s,txt,role,review=null){
  return {key,day,turn,map,protectedN,summary:day+'/'+m+' • '+turn+'\nFaltas '+count(map,'FN')+' • Folgas '+count(map,'FO')+' • Atestados '+count(map,'FJ')+'\nPresenças '+count(map,'P')+' • Outros registros preservados '+protectedN}
 }
 function local(){return new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date())}
-function dayCoverage(s,day){
+function coverage9(s,day){
  const valid=new Set(['P','FN','FO','FJ','FE','IN','INSS','SUS','DH','NI','DES','X'])
  const map=new Map(),clash=new Set()
  for(const v of Object.values(s.done||{}))if(v.day===day)for(const [id,code] of Object.entries(v.map)){
  if(map.has(id))clash.add(id)
  map.set(id,{turn:v.turn,code})}
  const groups={},totals={},list=[]
- for(const r of s.rows){
+ for(const r of s.rows||[]){
  if(r.exitDay&&day>=r.exitDay)continue
- const id=String(r.id),entry=map.get(id),turn=entry?.turn||(r.missing&&r.parity==='?'?'SEM TURNO':r.turn),prior=String(r.days[day-1]||'').trim().toUpperCase()
- let code=entry?.code||prior,why=''
+ const id=String(r.id),entry=map.get(id),turn=entry?.turn||(r.missing&&r.parity==='?'?'SEM TURNO':r.turn),prior=String(r.days[day-1]||'').trim().toUpperCase(),manual=r.manual?.[day]
+ let code=manual?.code||entry?.code||prior,why=''
  if(r.start>day&&!code)code='NI'
  if(clash.has(id))why='Dois turnos confirmados'
  else if(!valid.has(code))why=code?'Código a revisar':r.parity==='FORA'?'Fora do apontamento automático':r.parity==='?'?'Escala indefinida':r.parity&&r.parity!==(day%2?'IMPAR':'PAR')?'Outro plantão':'Sem apontamento'
  const g=groups[turn]??={total:0,ok:0,left:0}
  g.total++
  if(why)g.left++;else{g.ok++;totals[code]=(totals[code]||0)+1}
- list.push({id:r.id,name:r.name,turn,code,why,source:entry?'Romeu':prior?'Planilha':code==='NI'?'Antes da entrada':''})
+ list.push({id:r.id,name:r.name,turn,code,why,source:manual?'Gestão':entry?'Romeu':prior?'Planilha':code==='NI'?'Antes da entrada':''})
  }
  const total=list.length,left=list.filter(x=>x.why).length,ok=total-left
  return {total,ok,left,pct:total?(100*ok/total).toFixed(1).replace('.',',')+'%':'—',groups,totals,list}
+}
+function dayCoverage(s,day){return s.closed?.[day]?.snapshot||coverage9(s,day)}
+function revision9(s,day){return hash(JSON.stringify([s.month,day,s.version,s.closed?.[day]?.time||0,dayCoverage(s,day).list.map(v=>[v.id,v.code,v.turn,v.why,v.source,v.name]),Object.values(s.done).filter(x=>x.day===day).map(x=>x.time)]))}
+function query9(t){return /^(?:QUEM (?:AINDA )?ESTA SEM APONTAMENTO|QUANTAS FALTAS TIVEMOS HOJE|QUAL (?:O )?ABSENTEISMO (?:DESTE|DO) MES|QUAIS SUPERVISORES AINDA NAO ENVIARAM O EFETIVO|COMO ESTA O FECHAMENTO DE ONTEM|PENDENTES GIG|FALTAS GIG|ABSENTEISMO GIG|SUPERVISORES GIG|RESUMO ONTEM)\??$/.test(clean(t).replace(/^ROMEU[, ]+/,''))}
+function answer9(s,text){
+ const t=clean(text).replace(/^ROMEU[, ]+/,'')
+ const dt=local().slice(0,10),day=Number(dt.slice(8))
+ if(t.includes('ONTEM')){
+ const prev=new Date(Date.parse(dt+'T12:00:00Z')-86400000).toISOString(),month=prev.slice(0,7),view=month===s.month?s:s.archives[month]
+ return view?daily({...view,month},+prev.slice(8,10)):'Período indisponível.'
+ }
+ if(s.month!==dt.slice(0,7)||s.roll)return 'Confira a importação da frequência do mês.'
+ const a=dayCoverage(s,day)
+ if(t.includes('ABSENTEISMO')){
+ let n=0,d=0
+ for(let i=1;i<=day;i++){let c=dayCoverage(s,i).totals;let x=(c.FJ||0)+(c.FN||0);n+=x;d+=x+(c.P||0)}
+ return d?'Mês até hoje • '+(100*n/d).toFixed(1).replace('.',',')+'% de ausências entre os registros P, FN e FJ. '+n+' ausências em '+d+' registros.':'Sem base para cálculo.'
+ }
+ if(t.includes('FALTAS'))return 'Faltas hoje: '+(a.totals.FN||0)+' • Pendentes: '+a.left
+ if(t.includes('SUPERVISORES'))return turns.map(turn=>{let k=day+'-'+turn,staff=Object.values(s.people).filter(p=>p.turn===turn).map(p=>p.name);return turn+' • '+(s.done[k]?'Confirmado':Object.values(s.pending).some(x=>x.key===k)||Object.values(s.issues).some(x=>x.month===s.month&&x.proposal?.key===k)?'Recebido, em revisão':'Sem envio confirmado')+' • Lideranças vinculadas: '+(staff.join(', ')||'sem cadastro')}).join('\n')
+ return 'Pendentes hoje: '+a.left+'\n'+a.list.filter(x=>x.why).slice(0,35).map(x=>x.name+' • '+x.turn).join('\n')+(a.left>35?'\nLista completa no painel.':'')
 }
 function daily(s,day){
  if(!s.month||!Number.isInteger(day)||day<1||day>new Date(+s.month.slice(0,4),+s.month.slice(5),0).getDate())return 'Confira o dia solicitado.'
  const {total,ok,left,pct,groups,totals}=dayCoverage(s,day)
  const labels={P:'Presenças',FN:'Faltas',FO:'Folgas',FJ:'Atestados',IN:'INSS',FE:'Férias',NI:'Não iniciado',SUS:'Suspensão',DH:'Declaração de horas',DES:'Desligado'}
- return ['Galeão • Prévia '+day+'/'+s.month.slice(5),'Tratativas '+ok+'/'+total+' • '+pct,'Pendentes '+left,...Object.entries(groups).map(([t,g])=>t+' '+g.ok+'/'+g.total+' • faltam '+g.left),Object.entries(totals).map(([c,n])=>(labels[c]||c)+' '+n).join(' • '),'Turnos confirmados '+turns.filter(t=>s.done[day+'-'+t]).length+'/3'].join('\n')
+ return ['Galeão • Prévia '+day+'/'+s.month.slice(5),'Tratativas '+ok+'/'+total+' • '+pct,'Pendentes '+left,...Object.entries(groups).map(([t,g])=>t+' '+g.ok+'/'+g.total+' • faltam '+g.left),Object.entries(totals).map(([c,n])=>(labels[c]||c)+' '+n).join(' • '),(s.closed?.[day]?'Dia fechado • ':'Em aberto • ')+'Turnos confirmados '+turns.filter(t=>s.done[day+'-'+t]).length+'/3'].join('\n')
 }
 function archive(s){
- s.archives[s.month]={rows:s.rows,done:s.done,model:s.model}
+ s.archives[s.month]={rows:s.rows,done:s.done,model:s.model,closed:s.closed||{}};s.closed={}
  s.done={};s.pending={};s.model=null;s.version=Date.now()
 }
 function revise(s,p,by){
- let v=s.done[p.key]
+ let v=s.done[p.key];assert(!s.closed?.[v?.day]&&!s.rows.find(r=>r.id===p.id)?.manual?.[v?.day],'Revise a correção pelo mapa de frequência.')
  assert(v&&v.time===p.original&&v.map[p.id]==='FN','Registro alterado. Confira a frequência.')
  v.map[p.id]='FJ'
  v.summary=v.summary.replace(/Faltas \d+/,'Faltas '+count(v.map,'FN')).replace(/Atestados \d+/,'Atestados '+count(v.map,'FJ'))
@@ -542,7 +564,7 @@ function gigRuntime(pool,admin){
    for(let k of ['pending','seen','sessions','codes'])for(let [id,v] of Object.entries(s[k]))if(v.exp<Date.now())delete s[k][id]
    for(let k of ['aliases','issues','notify'])s[k]??={}
    let current=local().slice(0,7)
-   if(s.month&&s.month<current){archive(s);s.month=current;s.roll=true;s.rows=s.rows.map(r=>({...r,exitDay:r.exitDay?1:undefined,start:1,days:Array(31).fill(''),parity:r.parity==='PAR'||r.parity==='IMPAR'?'?':r.parity}))}
+   if(s.month&&s.month<current){archive(s);s.month=current;s.roll=true;s.rows=s.rows.map(r=>({...r,manual:{},exitDay:r.exitDay?1:undefined,start:1,days:Array(31).fill(''),parity:r.parity==='PAR'||r.parity==='IMPAR'?'?':r.parity}))}
    let result=await fn(s,c)
    if(result!==null)await c.query('UPDATE romeu_gig_v3 SET state=$1 WHERE id=1',[JSON.stringify(s)])
    await c.query('COMMIT');return result
@@ -557,7 +579,7 @@ function gigRuntime(pool,admin){
    if(!owner&&Object.keys(s.seen).length>3000)return null;let reply='',pending=s.pending[who]
    try{
     if(known&&s.notify[who])s.notify[who].last=now
-    if(t.startsWith('RESUMO GIG')||t==='ATIVAR ALERTAS GIG'||t==='PARAR ALERTAS GIG'){
+    if(query9(t)){reply=owner?answer9(s,t):'Consulta restrita à gestão.'}else if(t.startsWith('RESUMO GIG')||t==='ATIVAR ALERTAS GIG'||t==='PARAR ALERTAS GIG'){
      if(!known)return 'Disponível para a gestão e lideranças cadastradas.'
      if(t.startsWith('RESUMO GIG')){
       let m=t.match(/^RESUMO GIG(?: (\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?)?$/)
@@ -596,7 +618,7 @@ function gigRuntime(pool,admin){
      else{
       assert(pending.version===s.version&&(!role.turn||pending.turn===role.turn),'Escala alterada. Reenvie o informativo.')
       if(pending.change){assert(known,'Acesso restrito.');revise(s,pending,from);reply='✅ Falta alterada para atestado.'}else{
-      assert(!s.done[pending.key],'Este turno já foi confirmado.')
+      assert(!s.closed?.[pending.day],'Dia fechado.');assert(!s.done[pending.key],'Este turno já foi confirmado.')
       assert(!Object.values(s.done).some(v=>v.day===pending.day&&Object.keys(v.map).some(id=>pending.map[id])),'Outro turno foi confirmado. Reenvie o informativo para conferir a equipe.')
       s.done[pending.key]={...pending,by:role.name,actor:who,from,time:now}
       reply='✅ Frequência registrada com sucesso!\n'+pending.summary}
@@ -654,7 +676,7 @@ function gigRuntime(pool,admin){
      }
      if(s.month&&s.month!==b.month)archive(s);s.aliases={};s.roll=false;s.model=!!b.model
      const former=new Set((s.rows||[]).filter(r=>r.exitDay).map(r=>clean(r.name)))
-     for(const row of b.rows){delete row.exitDay;if(former.has(clean(row.name)))row.exitDay=1}
+     for(const row of b.rows){delete row.exitDay;delete row.manual;if(former.has(clean(row.name)))row.exitDay=1}
      s.month=b.month;s.rows=b.rows;s.done={};s.pending={};s.version=Date.now()
     }
     if(b.op==='add'){
@@ -663,7 +685,9 @@ function gigRuntime(pool,admin){
      let id=Math.max(19,...s.rows.map(r=>r.id))+1
      assert(id<=392,'Limite do modelo atingido. As fórmulas terminam na linha 392.')
      assert(Number.isInteger(b.start)&&b.start>=1&&b.start<=new Date(+s.month.slice(0,4),+s.month.slice(5),0).getDate(),'Confira a data de entrada.')
-     s.rows.push({id,name:clean(b.name),job:b.job.trim().toUpperCase(),scale:clean(b.scale),turn:b.turn,parity:b.parity,start:b.start,added:true,days:Array(31).fill('')})
+     assert(!Object.keys(s.closed||{}).some(x=>+x>=b.start),'Reabra o dia afetado antes de admitir retroativamente.')
+     assert(!b.mat||!s.rows.some(r=>r.mat===clean(b.mat)),'Matrícula já cadastrada.')
+     s.rows.push({id,mat:clean(b.mat).slice(0,32),name:clean(b.name),job:b.job.trim().toUpperCase(),scale:clean(b.scale),turn:b.turn,parity:b.parity,start:b.start,added:true,days:Array(31).fill('')})
      s.version=Date.now();s.pending={}
     }
     if(b.op==='alias'){
@@ -703,9 +727,10 @@ function gigRuntime(pool,admin){
      assert(remove?!r.exitDay:!!r.exitDay,'Cadastro já atualizado.')
      assert(Number.isInteger(day)&&day>0&&day<=new Date(+s.month.slice(0,4),+s.month.slice(5),0).getDate(),'Escolha uma data do mês aberto.')
      if(remove){
+      assert(!Object.keys(s.closed||{}).some(x=>+x>=day)&&!Object.keys(r.manual||{}).some(x=>+x>=day),'Confira os dias fechados ou lançados antes de excluir.')
       assert(!Object.values(s.done).some(v=>v.day>=day&&v.map[r.id]),'Existem lançamentos confirmados a partir desta data. Escolha uma data posterior.')
       r.exitDay=day
-     }else delete r.exitDay
+     }else{assert(!Object.keys(s.closed||{}).some(x=>+x>=day),'Reabra os dias afetados antes de restaurar.');delete r.exitDay}
      ;(s.audit??=[]).push({month:s.month,id:r.id,key:day+'/'+s.month.slice(5),action:remove?'Exclusão do efetivo':'Reintegração',time:Date.now(),by:'Gestão'})
      s.version=Date.now();s.pending={}
     }
@@ -714,12 +739,72 @@ function gigRuntime(pool,admin){
      assert(r&&turns.includes(b.turn)&&['','PAR','IMPAR','FORA'].includes(b.parity),'Confira o cadastro.')
      Object.assign(r,{turn:b.turn,parity:b.parity});s.version=Date.now();s.pending={}
     }
+        if(['mark','closeDay','unlockDay','profile'].includes(b.op)){
+     assert(s.month&&b.month===s.month&&!s.roll,'Atualize o mês e confira a equipe.')
+     let day=b.day,reason=String(b.reason||'').trim().slice(0,200),time=Date.now()
+     s.closed??={};s.audit??=[]
+     if(b.op==='profile'){
+      const r=s.rows.find(x=>x.id===b.id),mat=clean(b.mat),job=String(b.job||'').trim().slice(0,65)
+      assert(r&&r.name===b.name&&mat.length<=32&&job,'Confira o cadastro.')
+      assert(!mat||!s.rows.some(x=>x!==r&&x.mat===mat),'Matrícula já cadastrada.')
+      s.audit.push({month:s.month,id:r.id,action:'Cadastro atualizado',time,by:'Gestão',key:'Perfil'})
+      r.mat=mat;r.job=job
+     }else{
+      assert(Number.isInteger(day)&&day>0&&day<=new Date(+s.month.slice(0,4),+s.month.slice(5),0).getDate()&&s.month+'-'+String(day).padStart(2,'0')<=local().slice(0,10),'Escolha um dia válido até hoje.')
+      const coverage=dayCoverage(s,day)
+      assert(b.revision===revision9(s,day),'Dados alterados. Atualize a página e revise o dia novamente.')
+      if(b.op==='unlockDay'){
+       assert(s.closed[day]&&reason.length>=3,'Informe o motivo da reabertura.')
+       delete s.closed[day];s.audit.push({month:s.month,key:String(day),time,action:'Reabertura',reason,by:'Gestão'})
+      }else{
+       assert(!s.closed[day],'Dia fechado. Reabra antes de alterar.')
+       if(b.op==='closeDay'){
+        assert(!coverage.left&&coverage.total>0,'Ainda há pessoas sem tratativa válida.')
+        assert(!Object.values(s.pending).some(x=>x.day===day||x.key?.startsWith(day+'-'))&&!Object.values(s.issues).some(x=>x.month===s.month&&x.proposal?.day===day),'Há informativos ou confirmações pendentes.')
+        assert(!coverage.list.some(x=>x.turn==='SEM TURNO'),'Confira os cadastros sem turno.')
+        assert(turns.every(t=>s.done[day+'-'+t]||b.checked?.includes(t)),'Valide os três turnos.');assert(b.reviewed===true,'Confirme a revisão de todos os turnos.')
+        s.closed[day]={time,snapshot:coverage}
+        s.audit.push({month:s.month,key:String(day),time,action:'Fechamento',by:'Gestão',total:coverage.total})
+       }else{
+        assert(Array.isArray(b.ids)&&b.ids.length>0&&new Set(b.ids).size===b.ids.length&&b.ids.length<=380,'Confira os selecionados.')
+        assert(['P','FN','FO','FJ','FE','SUS','DH','IN','NI','DES','X','RESET'].includes(b.code),'Código inválido.')
+        const preview=[]
+        for(const id of b.ids){
+         let r=s.rows.find(x=>x.id===id),v=coverage.list.find(x=>x.id===id)
+         assert(r&&v&&(!r.start||r.start<=day)&&v.why!=='Dois turnos confirmados','Há cadastro fora do período ou duplicado.')
+         const reset=b.code==='RESET'
+         assert(!reset||r.manual?.[day],'Só é possível desfazer um apontamento manual.')
+         assert(v.turn!=='SEM TURNO','Defina o turno no cadastro antes de lançar.');const old=v.code,entry=Object.values(s.done).find(x=>x.day===day&&x.map[id])
+         let next=reset?entry?.map[id]||r.days[day-1]||'':b.code
+         assert(reset||next!==old,'Há pessoas que já têm o código selecionado.')
+         assert(b.ids.length===1||!old,'Em lote, selecione apenas campos em branco.')
+         assert(!old||reason.length>=3,'Informe o motivo da correção.')
+         assert(b.ids.length===1||((!r.missing||r.parity!=='?')&&r.parity!=='?'&&r.parity!=='FORA'&&(!r.parity||r.parity===(day%2?'IMPAR':'PAR'))),'Confira individualmente quem estiver fora da escala.')
+         preview.push({id,name:r.name,turn:v.turn,old,next,source:v.source})
+        }
+        let digest=hash(JSON.stringify([s.month,day,b.revision,b.code,reason,preview]))
+        if(!b.digest)return {digest,preview}
+        assert(digest===b.digest,'A seleção mudou. Revise o lote novamente.')
+        for(const a of preview){
+         const r=s.rows.find(x=>x.id===a.id);r.manual??={}
+         if(b.code==='RESET')delete r.manual[day]
+         else r.manual[day]={code:a.next,time}
+         s.audit.push({month:s.month,key:String(day),id:a.id,by:'Gestão',time,action:(a.old||'Em branco')+' → '+(a.next||'Em branco'),reason})
+        }
+        for(const [id,v] of Object.entries(s.pending))if(v.day===day||v.key?.startsWith(day+'-'))delete s.pending[id]
+       }
+      }
+     }
+    }
     if(b.op==='reopen'){
+     assert(!s.closed?.[s.done[b.key]?.day],'Reabra o dia primeiro.')
      let v=s.done[b.key];assert(v&&b.reason?.trim(),'Informe o motivo.')
      ;(s.audit??=[]).push({old:v,month:s.month,reason:b.reason,time:Date.now()});delete s.done[b.key];s.version=Date.now();s.pending={}
     }
     let view=Object.hasOwn(s.archives,b.view)?s.archives[b.view]:s
-    return {session,aliases:s.aliases,issues:s.issues,restrict:s.restrict,roll:s.roll,model:!!view.model,audit:(s.audit||[]).filter(x=>x.action).slice(-300),month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
+    const selected=view===s?s.month:b.view
+    const revisions=selected&&view===s?Object.fromEntries(Array.from({length:31},(_,i)=>[i+1,revision9(s,i+1)])):{}
+    return {session,revisions,closed:view.closed||{},aliases:s.aliases,issues:s.issues,restrict:s.restrict,roll:s.roll,model:!!view.model,audit:(s.audit||[]).filter(x=>x.action&&x.month===selected),month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
    }))
   }catch(e){return respond({error:e.message.startsWith('GIG ')?e.message.slice(4):'Operação indisponível. Tente novamente.'},400)}
  }
@@ -732,14 +817,14 @@ function gigRuntime(pool,admin){
      for(let [id,p] of Object.entries(s.notify)){
       if(Date.now()-p.last>23*3600000||(!p.owner&&!s.people[id])||(p.owner&&!admin(p.from)))continue
       let turn=s.people[id]?.turn,deadline=p.owner?22:({MANHA:10,TARDE:17,NOITE:22})[turn]
-      if(hour<deadline||p.date===day||(!p.owner&&s.done[+day.slice(-2)+'-'+turn]))continue
+      if(hour<deadline||p.date===day||(!p.owner&&s.closed?.[+day.slice(-2)])||(!p.owner&&s.done[+day.slice(-2)+'-'+turn]))continue
       p.date=day;out.push({id,from:p.from,body:p.owner?daily(s,+day.slice(-2)):'Galeão • Informativo do turno '+turn+' pendente. Encaminhe a mensagem e confirme com SIM.'})
      }
      return out.length?out:null
     })
     for(let p of queue||[])try{await send(p.from,p.body)}catch{await tx(s=>{if(s.notify[p.id])delete s.notify[p.id].date;return true})}
  }
- return {tick,message,api,sent:id=>tx(s=>{let v=s.seen[hash(id)];if(v){v.sent=true;delete v.reply}return true})}
+ return {query:query9,tick,message,api,sent:id=>tx(s=>{let v=s.seen[hash(id)];if(v){v.sent=true;delete v.reply}return true})}
 }
 return gigRuntime})();
 export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAudio,think=conversationalReply}={}){
@@ -809,7 +894,7 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
         if(gig&&m.type==='text'&&m.id&&/^\d{8,16}$/.test(from)&&env.OUTBOUND_ENABLED==='true'&&ready()){
           const body=m.text?.body||'',tag=packageNorm(body).replace(/[*_]/g,'').trim();
           const report=/(?:informativo operacional|turno\s+(?:tarde|manha|noite|madrugada))/.test(tag)&&/\b(?:faltas?|folgas?|atestados?)\b/.test(tag);
-          if(report||tag.startsWith('resumo gig ')||/^corrigir .*para (atestado|fj)/.test(tag)||['sim','corrigir','painel gig','resumo gig','ativar alertas gig','parar alertas gig'].includes(tag)){
+          if(report||gig.query(body)||tag.startsWith('resumo gig ')||/^corrigir .*para (atestado|fj)/.test(tag)||['sim','corrigir','painel gig','resumo gig','ativar alertas gig','parar alertas gig'].includes(tag)){
             try{
               const answer=await gig.message(from,m.id,body,Number(m.timestamp)||0);
               if(answer!==null||report){
