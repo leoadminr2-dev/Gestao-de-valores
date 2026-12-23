@@ -490,9 +490,32 @@ function plan(s,txt,role,review=null){
  return {key,day,turn,map,protectedN,summary:day+'/'+m+' • '+turn+'\nFaltas '+count(map,'FN')+' • Folgas '+count(map,'FO')+' • Atestados '+count(map,'FJ')+'\nPresenças '+count(map,'P')+' • Outros registros preservados '+protectedN}
 }
 function local(){return new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date())}
+function dayCoverage(s,day){
+ const valid=new Set(['P','FN','FO','FJ','FE','IN','INSS','SUS','DH','NI','DES','X'])
+ const map=new Map(),clash=new Set()
+ for(const v of Object.values(s.done||{}))if(v.day===day)for(const [id,code] of Object.entries(v.map)){
+ if(map.has(id))clash.add(id)
+ map.set(id,{turn:v.turn,code})}
+ const groups={},totals={},list=[]
+ for(const r of s.rows){
+ const id=String(r.id),entry=map.get(id),turn=entry?.turn||(r.missing&&r.parity==='?'?'SEM TURNO':r.turn),prior=String(r.days[day-1]||'').trim().toUpperCase()
+ let code=entry?.code||prior,why=''
+ if(r.start>day&&!code)code='NI'
+ if(clash.has(id))why='Dois turnos confirmados'
+ else if(!valid.has(code))why=code?'Código a revisar':r.parity==='FORA'?'Fora do apontamento automático':r.parity==='?'?'Escala indefinida':r.parity&&r.parity!==(day%2?'IMPAR':'PAR')?'Outro plantão':'Sem apontamento'
+ const g=groups[turn]??={total:0,ok:0,left:0}
+ g.total++
+ if(why)g.left++;else{g.ok++;totals[code]=(totals[code]||0)+1}
+ list.push({id:r.id,name:r.name,turn,code,why,source:entry?'Romeu':prior?'Planilha':code==='NI'?'Antes da entrada':''})
+ }
+ const total=list.length,left=list.filter(x=>x.why).length,ok=total-left
+ return {total,ok,left,pct:total?(100*ok/total).toFixed(1).replace('.',',')+'%':'—',groups,totals,list}
+}
 function daily(s,day){
- let a=turns.map(turn=>s.done[day+'-'+turn]),map=Object.assign({},...a.map(v=>v?.map))
- return 'Galeão • '+day+'/'+s.month.slice(5)+'\n'+turns.map((t,i)=>t+' '+(a[i]?'✅':'pendente')).join(' • ')+'\nPresentes '+count(map,'P')+' • Faltas '+count(map,'FN')+' • Folgas '+count(map,'FO')+' • Atestados '+count(map,'FJ')
+ if(!s.month||!Number.isInteger(day)||day<1||day>new Date(+s.month.slice(0,4),+s.month.slice(5),0).getDate())return 'Confira o dia solicitado.'
+ const {total,ok,left,pct,groups,totals}=dayCoverage(s,day)
+ const labels={P:'Presenças',FN:'Faltas',FO:'Folgas',FJ:'Atestados',IN:'INSS',FE:'Férias',NI:'Não iniciado',SUS:'Suspensão',DH:'Declaração de horas',DES:'Desligado'}
+ return ['Galeão • Prévia '+day+'/'+s.month.slice(5),'Tratativas '+ok+'/'+total+' • '+pct,'Pendentes '+left,...Object.entries(groups).map(([t,g])=>t+' '+g.ok+'/'+g.total+' • faltam '+g.left),Object.entries(totals).map(([c,n])=>(labels[c]||c)+' '+n).join(' • '),'Turnos confirmados '+turns.filter(t=>s.done[day+'-'+t]).length+'/3'].join('\n')
 }
 function archive(s){
  s.archives[s.month]={rows:s.rows,done:s.done,model:s.model}
@@ -533,9 +556,18 @@ function gigRuntime(pool,admin){
    if(!owner&&Object.keys(s.seen).length>3000)return null;let reply='',pending=s.pending[who]
    try{
     if(known&&s.notify[who])s.notify[who].last=now
-    if(t==='RESUMO GIG'||t==='ATIVAR ALERTAS GIG'||t==='PARAR ALERTAS GIG'){
+    if(t.startsWith('RESUMO GIG')||t==='ATIVAR ALERTAS GIG'||t==='PARAR ALERTAS GIG'){
      if(!known)return 'Disponível para a gestão e lideranças cadastradas.'
-     if(t==='RESUMO GIG')reply=s.month?daily(s,+local().slice(8,10)):'Importe a frequência.'
+     if(t.startsWith('RESUMO GIG')){
+      let m=t.match(/^RESUMO GIG(?: (\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?)?$/)
+      if(!m)reply='Use RESUMO GIG ou RESUMO GIG DD/MM.'
+      else if(!s.month)reply='Importe a frequência.'
+      else{
+       let month=m[2]?(m[3]||s.month.slice(0,4))+'-'+m[2].padStart(2,'0'):local().slice(0,7)
+       let view=month===s.month?s:s.archives[month]
+       reply=view?daily({...view,month},m[1]?+m[1]:+local().slice(8,10)):'Mês indisponível.'
+      }
+     }
      else if(t.startsWith('PARAR')){delete s.notify[who];reply='Alertas desativados.'}
      else{s.notify[who]={from,last:now,owner,turn:role.turn};reply='Alertas ativados. Para cancelar, envie PARAR ALERTAS GIG.'}
     }else if(/^CORRIGIR .+/.test(t)){
@@ -768,7 +800,7 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
         if(gig&&m.type==='text'&&m.id&&/^\d{8,16}$/.test(from)&&env.OUTBOUND_ENABLED==='true'&&ready()){
           const body=m.text?.body||'',tag=packageNorm(body).replace(/[*_]/g,'').trim();
           const report=/(?:informativo operacional|turno\s+(?:tarde|manha|noite|madrugada))/.test(tag)&&/\b(?:faltas?|folgas?|atestados?)\b/.test(tag);
-          if(report||/^corrigir .*para (atestado|fj)/.test(tag)||['sim','corrigir','painel gig','resumo gig','ativar alertas gig','parar alertas gig'].includes(tag)){
+          if(report||tag.startsWith('resumo gig ')||/^corrigir .*para (atestado|fj)/.test(tag)||['sim','corrigir','painel gig','resumo gig','ativar alertas gig','parar alertas gig'].includes(tag)){
             try{
               const answer=await gig.message(from,m.id,body,Number(m.timestamp)||0);
               if(answer!==null||report){
