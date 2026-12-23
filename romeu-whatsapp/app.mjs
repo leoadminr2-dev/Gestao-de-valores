@@ -468,6 +468,12 @@ function plan(s,txt,role,review=null){
   else if(elsewhere.has(r.id))reason='Já incluído em outro turno'
   else if(used.has(r.id))bad('Nome duplicado: '+name)
   else if(r.days[day-1]&&r.days[day-1]!==code)reason='Registro protegido: '+r.days[day-1]
+  else if(r.days[day-1]===code&&!team.includes(r)){
+   // A ocorrência já consta no dia. Não deslocar a pessoa para outro turno.
+   used.add(r.id);protectedN++
+   checks.push({name,code,reason:'',id:r.id,candidates:found.map(x=>x.id),preserved:true})
+   continue
+  }
   else if(!pick&&r.turn!==turn)reason='Cadastro em '+r.turn
   else if(!pick&&r.parity&&r.parity!==parity)reason='Conferir plantão'
   if(r){used.add(r.id);if(!reason)map[r.id]=code}
