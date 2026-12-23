@@ -427,7 +427,7 @@ const keyOf=(day,turn)=>day+'-'+turn;
 const count=(list,k)=>Object.values(list).filter(x=>x===k).length;
 const bad=m=>{throw new Error('GIG '+m)};
 const assert=(x,m)=>{if(!x)bad(m)};
-function plan(s,txt,role){
+function plan(s,txt,role,review=null){
  const t=clean(txt),date=[...t.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g)],shift=[...t.matchAll(/TURNO\s+(MANHA|TARDE|NOITE|MADRUGADA)\b/g)]
  assert(date.length===1&&shift.length===1,'Envie um turno por vez com data completa.')
  const [,d,m,y]=date[0],day=+d,dt=new Date(Date.UTC(+y,+m-1,day)),turn=shift[0][1]==='MADRUGADA'?'NOITE':shift[0][1],key=keyOf(day,turn)
@@ -452,23 +452,40 @@ function plan(s,txt,role){
   items.push([cat,l.split('(')[0].trim()])
  }
  for(let k of new Set(['FN','FO',...Object.keys(totals)]))assert(totals[k]===items.filter(i=>i[0]===k).length,'Confira o total e os nomes em '+({FN:'Faltas',FO:'Folgas',FJ:'Atestados'})[k]+'.')
- let team=s.rows.filter(r=>r.turn===turn&&(!r.start||day>=r.start))
- assert(team.length&&!team.some(r=>r.parity==='?'),'Gestão precisa revisar a equipe e as escalas 12×36 deste turno.')
- team=team.filter(r=>!r.parity||r.parity===parity)
+ const eligible=s.rows.filter(r=>(!r.start||day>=r.start)&&r.parity!=='FORA')
+ const elsewhere=new Set(Object.values(s.done).filter(v=>v.day===day).flatMap(v=>Object.keys(v.map).map(Number)))
+ const team=eligible.filter(r=>r.turn===turn&&!elsewhere.has(r.id)&&(!r.parity||r.parity===parity||r.parity==='?'))
+ const needs=team.filter(r=>r.parity==='?'&&!['in','out'].includes(review?.assignment?.[r.id])),checks=[],extra=[],warnings=[]
  let map={},used=new Set(),protectedN=0
- for(let [code,name] of items){
-  let alias=s.aliases?.[turn+'|'+name];let found=alias?team.filter(r=>r.id===alias):team.filter(r=>name.split(' ').filter(Boolean).every(w=>clean(r.name).split(' ').includes(w)))
-  assert(name&&found.length===1,'Nome ausente ou ambíguo no turno: '+name.slice(0,70)+'. Confira nome completo e escala.')
-  let r=found[0];assert(!used.has(r.id),'Nome duplicado: '+name);used.add(r.id)
-  assert(!r.days[day-1]||r.days[day-1]===code,'Registro diferente para '+name+'. Solicite revisão da gestão.')
-  map[r.id]=code
+ for(let [idx,[code,name]] of items.entries()){
+  const alias=s.aliases?.[turn+'|'+name],words=name.split(' ').filter(Boolean)
+  let found=eligible.filter(r=>alias?r.id===alias:words.length&&words.every(w=>clean(r.name).split(' ').includes(w)))
+  let pick=review?.ids?.[idx],r=pick?eligible.find(x=>x.id===Number(pick)):found.length===1?found[0]:null
+  let reason=''
+  if(!r)reason=found.length>1?'Homônimos':'Verificar grafia'
+  else if(review?.assignment?.[r.id]==='out')reason='Fora da equipe selecionada'
+  else if(elsewhere.has(r.id))reason='Já incluído em outro turno'
+  else if(used.has(r.id))bad('Nome duplicado: '+name)
+  else if(r.days[day-1]&&r.days[day-1]!==code)reason='Registro protegido: '+r.days[day-1]
+  else if(!pick&&r.turn!==turn)reason='Cadastro em '+r.turn
+  else if(!pick&&r.parity&&r.parity!==parity)reason='Conferir plantão'
+  if(r){used.add(r.id);if(!reason)map[r.id]=code}
+  checks.push({name,code,reason,id:r?.id,candidates:found.map(x=>x.id)})
  }
  for(let r of team)if(!used.has(r.id)){
   let v=r.days[day-1]
-  if(['FN','FO','FJ'].includes(v))bad('Há ocorrência já registrada fora da lista para '+r.name+'. Confira antes de reenviar.')
+  if(r.parity==='?'&&review?.assignment?.[r.id]!=='in')continue
+  if(['FN','FO','FJ'].includes(v)){extra.push({id:r.id,code:v});protectedN++;continue}
   if(v&&v!=='P'){protectedN++;continue}
   map[r.id]='P'
  }
+ const conflicts=checks.filter(x=>x.reason)
+ if(!team.length)warnings.push('Equipe sem cadastro neste turno')
+ if(needs.length)warnings.push(needs.length+' plantão(ões) sem definição')
+ if(conflicts.length)warnings.push(conflicts.length+' nomes para conferir')
+ if(extra.length&&!review?.keep)warnings.push(extra.length+' ocorrências já lançadas fora da lista')
+ let head=day+'/'+m+' • '+turn+'\nFaltas '+totals.FN+' • Folgas '+totals.FO+' • '+(totals.FJ===undefined?'Atestados não informados':'Atestados '+totals.FJ)
+ if(warnings.length)return {review:true,day,turn,key,checks,needs:needs.map(r=>r.id),extra,summary:head+'\n'+warnings.join(' · ')}
  assert(Object.keys(map).length,'Nenhum escalado disponível.')
  return {key,day,turn,map,protectedN,summary:day+'/'+m+' • '+turn+'\nFaltas '+count(map,'FN')+' • Folgas '+count(map,'FO')+' • Atestados '+count(map,'FJ')+'\nPresenças '+count(map,'P')+' • Outros registros preservados '+protectedN}
 }
@@ -549,6 +566,7 @@ function gigRuntime(pool,admin){
       assert(pending.version===s.version&&(!role.turn||pending.turn===role.turn),'Escala alterada. Reenvie o informativo.')
       if(pending.change){assert(known,'Acesso restrito.');revise(s,pending,from);reply='✅ Falta alterada para atestado.'}else{
       assert(!s.done[pending.key],'Este turno já foi confirmado.')
+      assert(!Object.values(s.done).some(v=>v.day===pending.day&&Object.keys(v.map).some(id=>pending.map[id])),'Outro turno foi confirmado. Reenvie o informativo para conferir a equipe.')
       s.done[pending.key]={...pending,by:role.name,actor:who,from,time:now}
       reply='✅ Frequência registrada com sucesso!\n'+pending.summary}
      }
@@ -559,8 +577,15 @@ function gigRuntime(pool,admin){
      assert(!s.roll,'Novo mês aberto. A gestão precisa validar a escala.')
      assert(!s.restrict||known,'Envio restrito às lideranças cadastradas.')
      let proposal=plan(s,text,role)
+     let ticket=hash(who+'|'+s.month+'|'+proposal.key)
+     if(proposal.review){
+      assert(s.issues[ticket]||Object.keys(s.issues).length<200,'A gestão deve liberar a fila de pendências.')
+      s.issues[ticket]={from,time:now,month:s.month,text:proposal.summary,report:text.slice(0,6000),proposal}
+      reply='📋 Recebido • '+proposal.summary+'\nEncaminhado à gestão. Nenhuma presença lançada. Não precisa reenviar.'
+     }else{
+     delete s.issues[ticket]
      s.pending[who]={...proposal,version:s.version,exp:now+900000,stamp}
-     reply='Galeão • '+role.name+'\n'+proposal.summary+'\nConfirma os demais escalados como presentes? Responda SIM ou CORRIGIR em até 15 minutos.'
+     reply='Galeão • '+role.name+'\n'+proposal.summary+'\nConfirma os demais escalados como presentes? Responda SIM ou CORRIGIR em até 15 minutos.'}
     }
    }catch(e){if(!e.message.startsWith('GIG '))throw e;reply=e.message.slice(4);if(s.month&&!/já foi|restrito/.test(reply)&&Object.keys(s.issues).length<200)s.issues[mid]={text:reply.slice(0,200),time:now,month:s.month,from};if(!owner&&/fora da lista/.test(reply))reply='Há divergências com os registros existentes. Confira a relação com a gestão.'}
    s.seen[mid]={reply,exp:now+86400000};return reply
@@ -620,6 +645,20 @@ function gigRuntime(pool,admin){
      assert(!s.aliases[k]||s.aliases[k]===r.id,'Abreviação vinculada a outra pessoa.')
      if(b.remove)delete s.aliases[k];else s.aliases[k]=r.id
      s.pending={};s.version=Date.now()
+    }
+    if(b.op==='reviewShift'){
+     const x=s.issues[b.id]
+     assert(x?.proposal&&x.time===b.time&&s.month===x.month&&!s.roll,'Informativo alterado. Atualize o painel.')
+     const reviewer=s.people[hash(x.from)]
+     assert(!s.restrict||reviewer||admin(x.from),'Remetente sem autorização.')
+     const p=plan(s,x.report,reviewer||{},{ids:b.ids,assignment:b.assignment,keep:b.keep===true})
+     if(p.review)bad(p.summary+' • '+p.checks.filter(v=>v.reason).map(v=>v.name+' '+v.reason).join(', '))
+     const digest=hash(JSON.stringify([p,s.version,x.time]))
+     if(!b.digest)return {digest,summary:p.summary,people:Object.keys(p.map).map(id=>p.map[id]+' · '+s.rows.find(r=>r.id===+id).name)}
+     assert(b.digest===digest,'Escala alterada. Revise novamente.')
+     s.done[p.key]={...p,by:'Gestão • conferido',actor:hash(x.from),from:x.from,time:Date.now()}
+     ;(s.audit??=[]).push({month:s.month,key:p.key,by:'Gestão',time:Date.now(),action:'Turno conferido',ids:b.ids,assignment:b.assignment})
+     delete s.issues[b.id];delete s.pending[hash(x.from)]
     }
     if(b.op==='dismiss')delete s.issues[b.id]
     if(b.op==='restrict'){assert(!b.value||Object.keys(s.people).length,'Cadastre as lideranças primeiro.');s.restrict=!!b.value;s.pending={}}
