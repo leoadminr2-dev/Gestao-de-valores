@@ -417,6 +417,28 @@ export async function sendToMeta(env,to,body,messageId,fetcher=fetch){
   }finally{clearTimeout(timer);}
 }
 export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAudio,think=conversationalReply}={}){
+  const gig=new Map(), gigOrigin='https://romeu-gig-efetivo-4826.dewycream22.chatgpt.site';
+  function takeGig(request){
+    const headers={'Access-Control-Allow-Origin':gigOrigin,'Cache-Control':'no-store','Content-Type':'application/json','Vary':'Origin'};
+    return (async()=>{
+      if(request.method!=='POST'||request.headers.get('origin')!==gigOrigin)return new Response('{}',{status:403,headers});
+      const code=await request.text(),entry=gig.get(code);
+      if(!entry||entry.until<=Date.now())return new Response('{}',{status:410,headers});
+      gig.delete(code);
+      return new Response(JSON.stringify({text:entry.text}),{headers});
+    })()
+  }
+  function prepareGig(text){
+    const code=crypto.randomBytes(32).toString('hex');
+    if(gig.size>=100)return 'Fila de conferência cheia. Tente novamente em 15 minutos.';
+    gig.set(code,{text,until:Date.now()+900000});
+    setTimeout(()=>gig.delete(code),900000).unref();
+    return 'Galeão • Informativo recebido. Abra em até 15 minutos para conferir e lançar. Link individual de uso único, não encaminhe.\n'+gigOrigin+'/#gig='+code;
+  }
+  function isGig(text){
+    const t=packageNorm(text);
+    return /\bturno\s+(tarde|manha|noite|madrugada)\b/i.test(t)&&/\bfaltas?\b/i.test(t)&&/\bfolgas?\b/i.test(t)&&/\b\d{1,2}\/12\/2026\b/.test(text);
+  }
   const allowed=new Set((env.AUTHORIZED_NUMBERS||'').split(',').map(n=>n.replace(/\D/g,'')).filter(Boolean));
   const ready=()=>!!(env.META_VERIFY_TOKEN&&env.META_APP_SECRET&&env.META_ACCESS_TOKEN&&env.META_PHONE_NUMBER_ID&&env.DATABASE_URL&&allowed.size);
   return async function handle(request){
@@ -427,6 +449,7 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
       });
     }
     if(url.pathname==='/'&&request.method==='GET')return new Response(homeHtml,{status:200,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-ancestors 'none'"}});
+    if(url.pathname==='/gig/review')return takeGig(request);
     if(url.pathname==='/health'&&request.method==='GET')return json(200,{service:'romeu-whatsapp',version:'0.3.1',status:ready()&&env.OUTBOUND_ENABLED==='true'?'configured':'ready_for_setup',outbound:env.OUTBOUND_ENABLED==='true',meta_configured:!!(env.META_VERIFY_TOKEN&&env.META_APP_SECRET&&env.META_ACCESS_TOKEN&&env.META_PHONE_NUMBER_ID),database_configured:!!env.DATABASE_URL,allowlist_configured:allowed.size>0,audio_configured:speechReady(),ai_configured:aiReady(env)});
     if(url.pathname==='/internal/romeu/audio'){
       if(request.method!=='POST')return json(405,{error:'method not allowed'});
@@ -494,11 +517,11 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
           if(isAudio){
             try{cmd=audioCommand(await transcribe(env,m.audio.id));}
             catch{cmd={action:'audioError'};console.warn('ROMEU audio transcription failed');}
-          }else cmd=parse(m.text.body);
+          }else cmd=isGig(m.text.body)?{action:'gigReview'}:parse(m.text.body);
           const r=await store.process({from,messageId:m.id,cmd,limit:Math.min(800,Math.max(1,Number(env.MAX_MONTHLY_REPLIES)||800))});
           if(r.skip){ignored++;continue;}
           const input=isAudio?cmd.transcript:m.text.body;
-          let response;
+          let response=cmd.action==='gigReview'?prepareGig(input):undefined;
           if(cmd.action==='learn'&&store.remember){
             try{await store.remember(from,m.id,cmd.content);response=reply(cmd,{learned:true});}catch{console.warn('ROMEU memory unavailable');}
           }
