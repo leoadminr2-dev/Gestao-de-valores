@@ -452,12 +452,12 @@ function plan(s,txt,role){
   items.push([cat,l.split('(')[0].trim()])
  }
  for(let k of new Set(['FN','FO',...Object.keys(totals)]))assert(totals[k]===items.filter(i=>i[0]===k).length,'Confira o total e os nomes em '+({FN:'Faltas',FO:'Folgas',FJ:'Atestados'})[k]+'.')
- let team=s.rows.filter(r=>r.turn===turn)
+ let team=s.rows.filter(r=>r.turn===turn&&(!r.start||day>=r.start))
  assert(team.length&&!team.some(r=>r.parity==='?'),'Gestão precisa revisar a equipe e as escalas 12×36 deste turno.')
  team=team.filter(r=>!r.parity||r.parity===parity)
  let map={},used=new Set(),protectedN=0
  for(let [code,name] of items){
-  let found=team.filter(r=>name.split(' ').filter(Boolean).every(w=>clean(r.name).split(' ').includes(w)))
+  let alias=s.aliases?.[turn+'|'+name];let found=alias?team.filter(r=>r.id===alias):team.filter(r=>name.split(' ').filter(Boolean).every(w=>clean(r.name).split(' ').includes(w)))
   assert(name&&found.length===1,'Nome ausente ou ambíguo no turno: '+name.slice(0,70)+'. Confira nome completo e escala.')
   let r=found[0];assert(!used.has(r.id),'Nome duplicado: '+name);used.add(r.id)
   assert(!r.days[day-1]||r.days[day-1]===code,'Registro diferente para '+name+'. Solicite revisão da gestão.')
@@ -472,6 +472,22 @@ function plan(s,txt,role){
  assert(Object.keys(map).length,'Nenhum escalado disponível.')
  return {key,day,turn,map,protectedN,summary:day+'/'+m+' • '+turn+'\nFaltas '+count(map,'FN')+' • Folgas '+count(map,'FO')+' • Atestados '+count(map,'FJ')+'\nPresenças '+count(map,'P')+' • Outros registros preservados '+protectedN}
 }
+function local(){return new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date())}
+function daily(s,day){
+ let a=turns.map(turn=>s.done[day+'-'+turn]),map=Object.assign({},...a.map(v=>v?.map))
+ return 'Galeão • '+day+'/'+s.month.slice(5)+'\n'+turns.map((t,i)=>t+' '+(a[i]?'✅':'pendente')).join(' • ')+'\nPresentes '+count(map,'P')+' • Faltas '+count(map,'FN')+' • Folgas '+count(map,'FO')+' • Atestados '+count(map,'FJ')
+}
+function archive(s){
+ s.archives[s.month]={rows:s.rows,done:s.done,model:s.model}
+ s.done={};s.pending={};s.model=null;s.version=Date.now()
+}
+function revise(s,p,by){
+ let v=s.done[p.key]
+ assert(v&&v.time===p.original&&v.map[p.id]==='FN','Registro alterado. Confira a frequência.')
+ v.map[p.id]='FJ'
+ v.summary=v.summary.replace(/Faltas \d+/,'Faltas '+count(v.map,'FN')).replace(/Atestados \d+/,'Atestados '+count(v.map,'FJ'))
+ ;(s.audit??=[]).push({month:s.month,id:p.id,key:p.key,time:Date.now(),by,action:'FN → FJ'})
+}
 function gigRuntime(pool,admin){
  let setup
  async function tx(fn){
@@ -483,7 +499,10 @@ function gigRuntime(pool,admin){
    let s=(await c.query('SELECT state FROM romeu_gig_v3 WHERE id=1 FOR UPDATE')).rows[0].state
    for(let k of ['done','pending','seen','admins','sessions','codes','people','archives'])s[k]??={}
    for(let k of ['pending','seen','sessions','codes'])for(let [id,v] of Object.entries(s[k]))if(v.exp<Date.now())delete s[k][id]
-   let result=await fn(s)
+   for(let k of ['aliases','issues','notify'])s[k]??={}
+   let current=local().slice(0,7)
+   if(s.month&&s.month<current){archive(s);s.month=current;s.roll=true;s.rows=s.rows.map(r=>({...r,start:1,days:Array(31).fill(''),parity:r.parity==='PAR'||r.parity==='IMPAR'?'?':r.parity}))}
+   let result=await fn(s,c)
    if(result!==null)await c.query('UPDATE romeu_gig_v3 SET state=$1 WHERE id=1',[JSON.stringify(s)])
    await c.query('COMMIT');return result
   }catch(e){await c.query('ROLLBACK');throw e}finally{c.release()}
@@ -492,11 +511,32 @@ function gigRuntime(pool,admin){
   let t=clean(text),who=hash(from),mid=hash(id),now=Date.now()
   return tx(s=>{
    let owner=admin(from),role=owner?{name:'Gestão'}:s.people[who]
-   if(!role)role={name:'WhatsApp • '+from.slice(-4)}
+   let known=!!role;if(!role)role={name:'WhatsApp • '+from.slice(-4)}
    if(s.seen[mid])return s.seen[mid].sent?'':s.seen[mid].reply
    if(!owner&&Object.keys(s.seen).length>3000)return null;let reply='',pending=s.pending[who]
    try{
-    if(t==='PAINEL GIG'&&!owner)return 'Painel restrito à gestão.';if(t==='PAINEL GIG'&&owner){
+    if(known&&s.notify[who])s.notify[who].last=now
+    if(t==='RESUMO GIG'||t==='ATIVAR ALERTAS GIG'||t==='PARAR ALERTAS GIG'){
+     if(!known)return 'Disponível para a gestão e lideranças cadastradas.'
+     if(t==='RESUMO GIG')reply=s.month?daily(s,+local().slice(8,10)):'Importe a frequência.'
+     else if(t.startsWith('PARAR')){delete s.notify[who];reply='Alertas desativados.'}
+     else{s.notify[who]={from,last:now,owner,turn:role.turn};reply='Alertas ativados. Para cancelar, envie PARAR ALERTAS GIG.'}
+    }else if(/^CORRIGIR .+/.test(t)){
+     delete s.pending[who]
+     let match=t.match(/^CORRIGIR (?:A )?(?:FALTA (?:DE )?)?(.+?) (?:DO )?(?:DIA )?(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))? PARA (?:FJ|ATESTADO(?: MEDICO)?)[.!]?$/)
+     assert(match&&s.month&&+match[3]===+s.month.slice(5)&&(!match[4]||match[4]===s.month.slice(0,4)),'Use CORRIGIR nome completo DD/MM para atestado no mês aberto.')
+     let list=[]
+     for(let v of Object.values(s.done))if(v.day===+match[2]&&(owner||known&&v.turn===role.turn))for(let r of s.rows)if(v.map[r.id]==='FN'&&(s.aliases[v.turn+'|'+match[1]]===r.id||match[1].split(' ').every(a=>clean(r.name).split(' ').includes(a))))list.push({v,r})
+     if(!known){
+      s.issues[mid]={from,time:now,month:s.month,text:'Solicitação de correção • '+t.slice(0,180)}
+      reply='Pedido encaminhado à gestão para conferência. Nenhum registro foi alterado.'
+     }else{
+      assert(list.length===1,'Falta não identificada de forma única. Confira nome e data.')
+      let {v,r}=list[0]
+      s.pending[who]={change:true,key:v.key,turn:v.turn,original:v.time,id:r.id,version:s.version,stamp,exp:now+900000}
+      reply=r.name+' • '+v.day+'/'+match[3]+' • FN → FJ. Responda SIM ou CORRIGIR.'
+     }
+    }else if(t==='PAINEL GIG'&&!owner)return 'Painel restrito à gestão.';else if(t==='PAINEL GIG'&&owner){
      const code=crypto.randomBytes(8).toString('hex')
      s.codes={[hash(code)]:{exp:now+300000}}
      reply='Código da gestão válido por 5 minutos. Não compartilhe.\n'+code+'\n'+origin
@@ -507,19 +547,22 @@ function gigRuntime(pool,admin){
      if(t==='CORRIGIR')reply='Proposta cancelada. Reenvie o informativo completo corrigido.'
      else{
       assert(pending.version===s.version&&(!role.turn||pending.turn===role.turn),'Escala alterada. Reenvie o informativo.')
+      if(pending.change){assert(known,'Acesso restrito.');revise(s,pending,from);reply='✅ Falta alterada para atestado.'}else{
       assert(!s.done[pending.key],'Este turno já foi confirmado.')
       s.done[pending.key]={...pending,by:role.name,actor:who,from,time:now}
-      reply='✅ Frequência registrada com sucesso!\n'+pending.summary
+      reply='✅ Frequência registrada com sucesso!\n'+pending.summary}
      }
     }else{
      if(pending&&stamp&&stamp<pending.stamp)return ''
      delete s.pending[who]
      assert(s.month,'A gestão precisa importar a planilha uma vez no painel.')
+     assert(!s.roll,'Novo mês aberto. A gestão precisa validar a escala.')
+     assert(!s.restrict||known,'Envio restrito às lideranças cadastradas.')
      let proposal=plan(s,text,role)
      s.pending[who]={...proposal,version:s.version,exp:now+900000,stamp}
      reply='Galeão • '+role.name+'\n'+proposal.summary+'\nConfirma os demais escalados como presentes? Responda SIM ou CORRIGIR em até 15 minutos.'
     }
-   }catch(e){if(!e.message.startsWith('GIG '))throw e;reply=e.message.slice(4);if(!owner&&/fora da lista/.test(reply))reply='Há divergências com os registros existentes. Confira a relação com a gestão.'}
+   }catch(e){if(!e.message.startsWith('GIG '))throw e;reply=e.message.slice(4);if(s.month&&!/já foi|restrito/.test(reply)&&Object.keys(s.issues).length<200)s.issues[mid]={text:reply.slice(0,200),time:now,month:s.month,from};if(!owner&&/fora da lista/.test(reply))reply='Há divergências com os registros existentes. Confira a relação com a gestão.'}
    s.seen[mid]={reply,exp:now+86400000};return reply
   })
  }
@@ -528,7 +571,7 @@ function gigRuntime(pool,admin){
   if(req.headers.get('origin')!==origin||req.method!=='POST')return respond({},403)
   try{
    const b=await req.json()
-   return respond(await tx(s=>{
+   return respond(await tx(async (s,c)=>{
     let session=b.session
     if(b.op==='login'){
      let k=hash(String(b.code));assert(s.codes[k],'Código inválido ou vencido.')
@@ -536,22 +579,56 @@ function gigRuntime(pool,admin){
     }
     assert(s.sessions[hash(String(session))],'Entre novamente com PAINEL GIG.')
     if(b.op==='logout'){delete s.sessions[hash(session)];return {}}
+    if(['import','storeModel','getModel'].includes(b.op)){
+     await c.query('CREATE TABLE IF NOT EXISTS romeu_gig_models (month text PRIMARY KEY, data text NOT NULL)')
+     if(b.op==='getModel'){
+      assert(b.month===s.month||s.archives[b.month],'Mês indisponível.')
+      let row=(await c.query('SELECT data FROM romeu_gig_models WHERE month=$1',[b.month])).rows[0]
+      return {model:row?.data||null}
+     }
+     if(b.model){
+      assert(b.model.startsWith('UEs')&&b.model.length<=6000000&&/^20\d\d-\d\d$/.test(b.month),'Confira o modelo XLSM de até 4 MB.')
+      if(b.op==='storeModel')assert(b.month===s.month&&!s.model,'Modelo já salvo ou período incorreto.')
+      await c.query('INSERT INTO romeu_gig_models VALUES($1,$2)',[b.month,b.model])
+      if(b.op==='storeModel')s.model=true
+     }
+    }
     if(b.op==='import'){
-     assert(/^20\d\d-(0[1-9]|1[012])$/.test(b.month)&&(!s.month||s.month<b.month),'Mês igual ou anterior ao atual.')
+     assert(/^20\d\d-(0[1-9]|1[012])$/.test(b.month)&&(!s.month||s.month<b.month||s.roll&&s.month===b.month),'Mês igual ou anterior ao atual.')
      assert(Array.isArray(b.rows)&&b.rows.length&&b.rows.length<=380,'Cadastro inválido.')
      let ids=new Set()
      for(let r of b.rows){
       assert(Number.isInteger(r.id)&&r.id>=20&&r.id<400&&!ids.has(r.id)&&typeof r.name==='string'&&r.name.trim()&&Array.isArray(r.days)&&r.days.length===31&&r.days.every(x=>typeof x==='string'&&x.length<16)&&turns.includes(r.turn)&&['','PAR','IMPAR','?','FORA'].includes(r.parity),'Confira nomes, turnos e códigos da planilha.')
       ids.add(r.id)
      }
-     if(s.month)s.archives[s.month]={rows:s.rows,done:s.done}
+     if(s.month&&s.month!==b.month)archive(s);s.aliases={};s.roll=false;s.model=!!b.model
      s.month=b.month;s.rows=b.rows;s.done={};s.pending={};s.version=Date.now()
     }
+    if(b.op==='add'){
+     assert(s.month&&b.month===s.month&&typeof b.name==='string'&&b.name.trim().length>=3&&b.name.length<110&&b.job.trim()&&b.job.length<60&&b.scale.trim()&&b.scale.length<25&&turns.includes(b.turn)&&['','PAR','IMPAR'].includes(b.parity)&&(!clean(b.scale).includes('12X36')||b.parity),'Confira nome, função, escala, turno e plantão.')
+     assert(!s.rows.some(r=>clean(r.name)===clean(b.name)),'Nome já existente. Confira o cadastro.')
+     let id=Math.max(19,...s.rows.map(r=>r.id))+1
+     assert(id<=392,'Limite do modelo atingido. As fórmulas terminam na linha 392.')
+     assert(Number.isInteger(b.start)&&b.start>=1&&b.start<=new Date(+s.month.slice(0,4),+s.month.slice(5),0).getDate(),'Confira a data de entrada.')
+     s.rows.push({id,name:clean(b.name),job:b.job.trim().toUpperCase(),scale:clean(b.scale),turn:b.turn,parity:b.parity,start:b.start,added:true,days:Array(31).fill('')})
+     s.version=Date.now();s.pending={}
+    }
+    if(b.op==='alias'){
+     let r=s.rows.find(x=>x.id===b.id),a=clean(b.alias)
+     assert(r&&a.length>=3&&a.length<80&&!s.rows.some(x=>x.id!==r.id&&clean(x.name)===a),'Confira o nome abreviado.')
+     let k=r.turn+'|'+a
+     assert(!s.aliases[k]||s.aliases[k]===r.id,'Abreviação vinculada a outra pessoa.')
+     if(b.remove)delete s.aliases[k];else s.aliases[k]=r.id
+     s.pending={};s.version=Date.now()
+    }
+    if(b.op==='dismiss')delete s.issues[b.id]
+    if(b.op==='restrict'){assert(!b.value||Object.keys(s.people).length,'Cadastre as lideranças primeiro.');s.restrict=!!b.value;s.pending={}}
+    if(b.op==='correct')revise(s,b,'Gestão')
     if(b.op==='register'){
      assert(/^55\d{10,11}$/.test(b.phone)&&turns.includes(b.turn)&&b.name.trim()&&b.name.length<60,'Confira telefone, nome e turno.')
      let k=hash(b.phone);s.people[k]={name:b.name,turn:b.turn,end:b.phone.slice(-4)};delete s.pending[k]
     }
-    if(b.op==='remove'){delete s.people[b.id];delete s.pending[b.id]}
+    if(b.op==='remove'){delete s.people[b.id];delete s.notify[b.id];delete s.pending[b.id]}
     if(b.op==='edit'){
      let r=s.rows.find(x=>x.id===b.id)
      assert(r&&turns.includes(b.turn)&&['','PAR','IMPAR','FORA'].includes(b.parity),'Confira o cadastro.')
@@ -561,19 +638,35 @@ function gigRuntime(pool,admin){
      let v=s.done[b.key];assert(v&&b.reason?.trim(),'Informe o motivo.')
      ;(s.audit??=[]).push({old:v,month:s.month,reason:b.reason,time:Date.now()});delete s.done[b.key];s.version=Date.now();s.pending={}
     }
-    let view=s.archives[b.view]||s
-    return {session,month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
+    let view=Object.hasOwn(s.archives,b.view)?s.archives[b.view]:s
+    return {session,aliases:s.aliases,issues:s.issues,restrict:s.restrict,roll:s.roll,model:!!view.model,audit:(s.audit||[]).filter(x=>x.action).slice(-300),month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
    }))
   }catch(e){return respond({error:e.message.startsWith('GIG ')?e.message.slice(4):'Operação indisponível. Tente novamente.'},400)}
  }
- return {message,api,sent:id=>tx(s=>{let v=s.seen[hash(id)];if(v){v.sent=true;delete v.reply}return true})}
+ async function tick(send){
+    const day=local().slice(0,10),hour=+local().slice(11,13)
+    if(hour<10)return
+    let queue=await tx(s=>{
+     if(!s.month||s.roll||s.month!==day.slice(0,7))return null
+     let out=[]
+     for(let [id,p] of Object.entries(s.notify)){
+      if(Date.now()-p.last>23*3600000||(!p.owner&&!s.people[id])||(p.owner&&!admin(p.from)))continue
+      let turn=s.people[id]?.turn,deadline=p.owner?22:({MANHA:10,TARDE:17,NOITE:22})[turn]
+      if(hour<deadline||p.date===day||(!p.owner&&s.done[+day.slice(-2)+'-'+turn]))continue
+      p.date=day;out.push({id,from:p.from,body:p.owner?daily(s,+day.slice(-2)):'Galeão • Informativo do turno '+turn+' pendente. Encaminhe a mensagem e confirme com SIM.'})
+     }
+     return out.length?out:null
+    })
+    for(let p of queue||[])try{await send(p.from,p.body)}catch{await tx(s=>{if(s.notify[p.id])delete s.notify[p.id].date;return true})}
+ }
+ return {tick,message,api,sent:id=>tx(s=>{let v=s.seen[hash(id)];if(v){v.sent=true;delete v.reply}return true})}
 }
-
 return gigRuntime})();
 export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAudio,think=conversationalReply}={}){
   const gig=store?.gigPool?gigRuntime(store.gigPool,phone=>env.GIG_ADMIN?phone===env.GIG_ADMIN:allowed.size===1&&allowed.has(phone)):null;
   const allowed=new Set((env.AUTHORIZED_NUMBERS||'').split(',').map(n=>n.replace(/\D/g,'')).filter(Boolean));
   const ready=()=>!!(env.META_VERIFY_TOKEN&&env.META_APP_SECRET&&env.META_ACCESS_TOKEN&&env.META_PHONE_NUMBER_ID&&env.DATABASE_URL&&allowed.size);
+  if(gig&&env.OUTBOUND_ENABLED==='true'&&ready())setInterval(()=>gig.tick((to,body)=>send(env,to,body,undefined)).catch(()=>console.warn('GIG alert unavailable')),300000).unref()
   return async function handle(request){
     const url=new URL(request.url);
     if (url.pathname === '/privacidade' && ['GET', 'HEAD'].includes(request.method)) {
@@ -636,7 +729,7 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
         if(gig&&m.type==='text'&&m.id&&/^\d{8,16}$/.test(from)&&env.OUTBOUND_ENABLED==='true'&&ready()){
           const body=m.text?.body||'',tag=packageNorm(body).replace(/[*_]/g,'').trim();
           const report=/(?:informativo operacional|turno\s+(?:tarde|manha|noite|madrugada))/.test(tag)&&/\b(?:faltas?|folgas?|atestados?)\b/.test(tag);
-          if(report||['sim','corrigir','painel gig'].includes(tag)){
+          if(report||/^corrigir .*para (atestado|fj)/.test(tag)||['sim','corrigir','painel gig','resumo gig','ativar alertas gig','parar alertas gig'].includes(tag)){
             try{
               const answer=await gig.message(from,m.id,body,Number(m.timestamp)||0);
               if(answer!==null||report){
@@ -729,7 +822,7 @@ export function startServer(env=process.env,opts={}){
   const server=http.createServer(async(req,res)=>{
     try{
       let size=0;const chunks=[];
-      const limit=req.url==='/internal/romeu/audio'&&centralAuthorized(req.headers.authorization,env.ROMEU_INTERNAL_SECRET)?maxAudioBytes:maxBytes;
+      const limit=req.url==='/gig/v3'?6500000:req.url==='/internal/romeu/audio'&&centralAuthorized(req.headers.authorization,env.ROMEU_INTERNAL_SECRET)?maxAudioBytes:maxBytes;
       for await(const chunk of req){size+=chunk.length;if(size>limit){res.writeHead(413);res.end();return;}chunks.push(chunk);}
       const request=new Request('http://localhost:'+(env.PORT||3000)+req.url,{method:req.method,headers:req.headers,body:/^(GET|HEAD)$/.test(req.method)?undefined:Buffer.concat(chunks)});
       const r=await handle(request);res.writeHead(r.status,Object.fromEntries(r.headers));res.end(Buffer.from(await r.arrayBuffer()));
