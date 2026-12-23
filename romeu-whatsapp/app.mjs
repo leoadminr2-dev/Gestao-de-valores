@@ -452,7 +452,7 @@ function plan(s,txt,role,review=null){
   items.push([cat,l.split('(')[0].trim()])
  }
  for(let k of new Set(['FN','FO',...Object.keys(totals)]))assert(totals[k]===items.filter(i=>i[0]===k).length,'Confira o total e os nomes em '+({FN:'Faltas',FO:'Folgas',FJ:'Atestados'})[k]+'.')
- const eligible=s.rows.filter(r=>(!r.start||day>=r.start)&&r.parity!=='FORA')
+ const eligible=s.rows.filter(r=>(!r.exitDay||day<r.exitDay)&&(!r.start||day>=r.start)&&r.parity!=='FORA')
  const elsewhere=new Set(Object.values(s.done).filter(v=>v.day===day).flatMap(v=>Object.keys(v.map).map(Number)))
  const team=eligible.filter(r=>r.turn===turn&&!elsewhere.has(r.id)&&(!r.parity||r.parity===parity||r.parity==='?'))
  const needs=team.filter(r=>r.parity==='?'&&!['in','out'].includes(review?.assignment?.[r.id])),checks=[],extra=[],warnings=[]
@@ -498,6 +498,7 @@ function dayCoverage(s,day){
  map.set(id,{turn:v.turn,code})}
  const groups={},totals={},list=[]
  for(const r of s.rows){
+ if(r.exitDay&&day>=r.exitDay)continue
  const id=String(r.id),entry=map.get(id),turn=entry?.turn||(r.missing&&r.parity==='?'?'SEM TURNO':r.turn),prior=String(r.days[day-1]||'').trim().toUpperCase()
  let code=entry?.code||prior,why=''
  if(r.start>day&&!code)code='NI'
@@ -541,7 +542,7 @@ function gigRuntime(pool,admin){
    for(let k of ['pending','seen','sessions','codes'])for(let [id,v] of Object.entries(s[k]))if(v.exp<Date.now())delete s[k][id]
    for(let k of ['aliases','issues','notify'])s[k]??={}
    let current=local().slice(0,7)
-   if(s.month&&s.month<current){archive(s);s.month=current;s.roll=true;s.rows=s.rows.map(r=>({...r,start:1,days:Array(31).fill(''),parity:r.parity==='PAR'||r.parity==='IMPAR'?'?':r.parity}))}
+   if(s.month&&s.month<current){archive(s);s.month=current;s.roll=true;s.rows=s.rows.map(r=>({...r,exitDay:r.exitDay?1:undefined,start:1,days:Array(31).fill(''),parity:r.parity==='PAR'||r.parity==='IMPAR'?'?':r.parity}))}
    let result=await fn(s,c)
    if(result!==null)await c.query('UPDATE romeu_gig_v3 SET state=$1 WHERE id=1',[JSON.stringify(s)])
    await c.query('COMMIT');return result
@@ -586,9 +587,7 @@ function gigRuntime(pool,admin){
       reply=r.name+' • '+v.day+'/'+match[3]+' • FN → FJ. Responda SIM ou CORRIGIR.'
      }
     }else if(t==='PAINEL GIG'&&!owner)return 'Painel restrito à gestão.';else if(t==='PAINEL GIG'&&owner){
-     const code=crypto.randomBytes(8).toString('hex')
-     s.codes={[hash(code)]:{exp:now+300000}}
-     reply='Código da gestão válido por 5 minutos. Não compartilhe.\n'+code+'\n'+origin
+     reply='Acesse a gestão com sua conta do ChatGPT.\n'+origin
     }else if(t==='SIM'||t==='CORRIGIR'){
      if(!pending)return null
      if(stamp&&stamp<pending.stamp)return ''
@@ -627,15 +626,10 @@ function gigRuntime(pool,admin){
   const respond=(obj,status=200)=>new Response(JSON.stringify(obj),{status,headers:{'Content-Type':'application/json','Access-Control-Allow-Origin':origin,'Cache-Control':'no-store','Vary':'Origin'}})
   if(req.headers.get('origin')!==origin||req.method!=='POST')return respond({},403)
   try{
+   if(!equal(req.headers.get('x-gig-owner'),process.env.GIG_OWNER_BRIDGE_V8))return respond({},403)
    const b=await req.json()
    return respond(await tx(async (s,c)=>{
-    let session=b.session
-    if(b.op==='login'){
-     let k=hash(String(b.code));assert(s.codes[k],'Código inválido ou vencido.')
-     delete s.codes[k];session=token();s.sessions[hash(session)]={exp:Date.now()+8*3600000}
-    }
-    assert(s.sessions[hash(String(session))],'Entre novamente com PAINEL GIG.')
-    if(b.op==='logout'){delete s.sessions[hash(session)];return {}}
+    const session=true
     if(['import','storeModel','getModel'].includes(b.op)){
      await c.query('CREATE TABLE IF NOT EXISTS romeu_gig_models (month text PRIMARY KEY, data text NOT NULL)')
      if(b.op==='getModel'){
@@ -659,6 +653,8 @@ function gigRuntime(pool,admin){
       ids.add(r.id)
      }
      if(s.month&&s.month!==b.month)archive(s);s.aliases={};s.roll=false;s.model=!!b.model
+     const former=new Set((s.rows||[]).filter(r=>r.exitDay).map(r=>clean(r.name)))
+     for(const row of b.rows){delete row.exitDay;if(former.has(clean(row.name)))row.exitDay=1}
      s.month=b.month;s.rows=b.rows;s.done={};s.pending={};s.version=Date.now()
     }
     if(b.op==='add'){
@@ -700,6 +696,19 @@ function gigRuntime(pool,admin){
      let k=hash(b.phone);s.people[k]={name:b.name,turn:b.turn,end:b.phone.slice(-4)};delete s.pending[k]
     }
     if(b.op==='remove'){delete s.people[b.id];delete s.notify[b.id];delete s.pending[b.id]}
+    if(b.op==='excludeEmployee'||b.op==='restoreEmployee'){
+     const r=s.rows?.find(x=>x.id===b.id)
+     assert(r&&s.month===b.month&&r.name===b.name&&!s.roll,'Cadastro alterado. Atualize o painel.')
+     const remove=b.op==='excludeEmployee',day=remove?b.day:r.exitDay
+     assert(remove?!r.exitDay:!!r.exitDay,'Cadastro já atualizado.')
+     assert(Number.isInteger(day)&&day>0&&day<=new Date(+s.month.slice(0,4),+s.month.slice(5),0).getDate(),'Escolha uma data do mês aberto.')
+     if(remove){
+      assert(!Object.values(s.done).some(v=>v.day>=day&&v.map[r.id]),'Existem lançamentos confirmados a partir desta data. Escolha uma data posterior.')
+      r.exitDay=day
+     }else delete r.exitDay
+     ;(s.audit??=[]).push({month:s.month,id:r.id,key:day+'/'+s.month.slice(5),action:remove?'Exclusão do efetivo':'Reintegração',time:Date.now(),by:'Gestão'})
+     s.version=Date.now();s.pending={}
+    }
     if(b.op==='edit'){
      let r=s.rows.find(x=>x.id===b.id)
      assert(r&&turns.includes(b.turn)&&['','PAR','IMPAR','FORA'].includes(b.parity),'Confira o cadastro.')
@@ -747,7 +756,7 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
     }
     if(url.pathname==='/'&&request.method==='GET')return new Response(homeHtml,{status:200,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-ancestors 'none'"}});
     if(url.pathname==='/gig/v3')return gig?gig.api(request):json(503,{});
-    if(url.pathname==='/health'&&request.method==='GET')return json(200,{service:'romeu-whatsapp',version:'0.3.1',gig_v3:!!gig,gig_admin:!!env.GIG_ADMIN||allowed.size===1,status:ready()&&env.OUTBOUND_ENABLED==='true'?'configured':'ready_for_setup',outbound:env.OUTBOUND_ENABLED==='true',meta_configured:!!(env.META_VERIFY_TOKEN&&env.META_APP_SECRET&&env.META_ACCESS_TOKEN&&env.META_PHONE_NUMBER_ID),database_configured:!!env.DATABASE_URL,allowlist_configured:allowed.size>0,audio_configured:speechReady(),ai_configured:aiReady(env)});
+    if(url.pathname==='/health'&&request.method==='GET')return json(200,{service:'romeu-whatsapp',version:'0.3.1',gig_v3:!!gig,gig_owner_access:!!env.GIG_OWNER_BRIDGE_V8,gig_admin:!!env.GIG_ADMIN||allowed.size===1,status:ready()&&env.OUTBOUND_ENABLED==='true'?'configured':'ready_for_setup',outbound:env.OUTBOUND_ENABLED==='true',meta_configured:!!(env.META_VERIFY_TOKEN&&env.META_APP_SECRET&&env.META_ACCESS_TOKEN&&env.META_PHONE_NUMBER_ID),database_configured:!!env.DATABASE_URL,allowlist_configured:allowed.size>0,audio_configured:speechReady(),ai_configured:aiReady(env)});
     if(url.pathname==='/internal/romeu/audio'){
       if(request.method!=='POST')return json(405,{error:'method not allowed'});
       if(!centralAuthorized(request.headers.get('authorization'),env.ROMEU_INTERNAL_SECRET))return json(401,{error:'unauthorized'});
