@@ -351,7 +351,7 @@ export async function makeStore(url){
     return memorySetup;
   }
   return {
-  ile,
+  ile,gigPool:pool,
   async remember(from,messageId,content){
     await ensureMemory();
     await pool.query("INSERT INTO romeu_private_memory(message_id,owner_phone,content) VALUES($1,$2,$3) ON CONFLICT(message_id) DO NOTHING",[messageId,from,content]);
@@ -416,29 +416,162 @@ export async function sendToMeta(env,to,body,messageId,fetcher=fetch){
     return {sent:true};
   }finally{clearTimeout(timer);}
 }
+const gigRuntime=(()=>{
+
+const origin='https://romeu-gig-efetivo-4826.dewycream22.chatgpt.site';
+const clean=v=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f*_\u2060-\u206f]/g,'').trim().toUpperCase().replace(/[ \t]+/g,' ');
+const hash=v=>crypto.createHash('sha256').update(v).digest('hex');
+const turns=['MANHA','TARDE','NOITE'];
+const token=()=>crypto.randomBytes(32).toString('hex');
+const keyOf=(day,turn)=>day+'-'+turn;
+const count=(list,k)=>Object.values(list).filter(x=>x===k).length;
+const bad=m=>{throw new Error('GIG '+m)};
+const assert=(x,m)=>{if(!x)bad(m)};
+function plan(s,txt,role){
+ const t=clean(txt),date=[...t.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g)],shift=[...t.matchAll(/TURNO\s+(MANHA|TARDE|NOITE|MADRUGADA)\b/g)]
+ assert(date.length===1&&shift.length===1,'Envie um turno por vez com data completa.')
+ const [,d,m,y]=date[0],day=+d,dt=new Date(Date.UTC(+y,+m-1,day)),turn=shift[0][1]==='MADRUGADA'?'NOITE':shift[0][1],key=keyOf(day,turn)
+ assert(s.month===y+'-'+m.padStart(2,'0')&&day>0&&dt.getUTCDate()===day,'Confira a data e o mês aberto pela gestão.')
+ assert(!role.turn||role.turn===turn,'Este turno não está no seu cadastro.')
+ let wd=['DOMINGO','SEGUNDA','TERCA','QUARTA','QUINTA','SEXTA','SABADO'][dt.getUTCDay()]
+ let w=t.match(/\b(DOMINGO|SEGUNDA|TERCA|QUARTA|QUINTA|SEXTA|SABADO)\b/)
+ assert(!w||w[1]===wd,'Dia da semana divergente. Confira a data e reenvie.')
+ let parity=day%2?'IMPAR':'PAR',p=t.match(/PLANTAO\s+(IMPAR|PAR)\b/)
+ assert(!p||p[1]===parity,'Confira o plantão par ou ímpar.')
+ assert(!s.done[key],'Este turno já foi registrado. Para retificar, procure a gestão.')
+ let totals={},items=[],cat=''
+ for(let raw of t.split('\n')){
+  let l=raw.replace(/^[^A-Z0-9@]+/,'').trim()
+  if(!l||l.startsWith('@'))continue
+  if(/^LIDERANC/.test(l)){cat='';continue}
+  let h=l.match(/^(FALTAS?|FOLGAS?|ATESTADOS?)(?: MEDICOS?)?\s*:?\s*(\d*)$/)
+  if(h){cat=h[1].startsWith('FA')?'FN':h[1].startsWith('FO')?'FO':'FJ';assert(!(cat in totals),'Categoria duplicada. Reenvie um único turno.');totals[cat]=h[2]?+h[2]:null;continue}
+  if(/^(FALT|FOLG|ATEST|FERIAS|AFAST|SUSPENS)/.test(l))bad('Confira as categorias e separe cada nome em uma linha.')
+  if(!cat){assert(/TURNO|DATA|PLANTAO|INFORMATIVO|^\d+$|^\d+\/|^GALEAO|^EFETIVO|^GIG\b|^SUPERVISOR/.test(l),'Linha fora de categoria. Use o informativo padrão.');continue}
+  if(/^\d+$/.test(l)&&totals[cat]===null){totals[cat]=+l;continue}
+  items.push([cat,l.split('(')[0].trim()])
+ }
+ for(let k of new Set(['FN','FO',...Object.keys(totals)]))assert(totals[k]===items.filter(i=>i[0]===k).length,'Confira o total e os nomes em '+({FN:'Faltas',FO:'Folgas',FJ:'Atestados'})[k]+'.')
+ let team=s.rows.filter(r=>r.turn===turn)
+ assert(team.length&&!team.some(r=>r.parity==='?'),'Gestão precisa revisar a equipe e as escalas 12×36 deste turno.')
+ team=team.filter(r=>!r.parity||r.parity===parity)
+ let map={},used=new Set(),protectedN=0
+ for(let [code,name] of items){
+  let found=team.filter(r=>name.split(' ').filter(Boolean).every(w=>clean(r.name).split(' ').includes(w)))
+  assert(name&&found.length===1,'Nome ausente ou ambíguo no turno: '+name.slice(0,70)+'. Confira nome completo e escala.')
+  let r=found[0];assert(!used.has(r.id),'Nome duplicado: '+name);used.add(r.id)
+  assert(!r.days[day-1]||r.days[day-1]===code,'Registro diferente para '+name+'. Solicite revisão da gestão.')
+  map[r.id]=code
+ }
+ for(let r of team)if(!used.has(r.id)){
+  let v=r.days[day-1]
+  if(['FN','FO','FJ'].includes(v))bad('Há ocorrência já registrada fora da lista para '+r.name+'. Confira antes de reenviar.')
+  if(v&&v!=='P'){protectedN++;continue}
+  map[r.id]='P'
+ }
+ assert(Object.keys(map).length,'Nenhum escalado disponível.')
+ return {key,day,turn,map,protectedN,summary:day+'/'+m+' • '+turn+'\nFaltas '+count(map,'FN')+' • Folgas '+count(map,'FO')+' • Atestados '+count(map,'FJ')+'\nPresenças '+count(map,'P')+' • Outros registros preservados '+protectedN}
+}
+function gigRuntime(pool,admin){
+ let setup
+ async function tx(fn){
+  if(!setup)setup=pool.query("CREATE TABLE IF NOT EXISTS romeu_gig_v3 (id int PRIMARY KEY, state jsonb NOT NULL)").then(()=>pool.query("INSERT INTO romeu_gig_v3 VALUES(1,'{}') ON CONFLICT DO NOTHING")).catch(e=>{setup=null;throw e})
+  await setup
+  let c=await pool.connect()
+  try{
+   await c.query('BEGIN')
+   let s=(await c.query('SELECT state FROM romeu_gig_v3 WHERE id=1 FOR UPDATE')).rows[0].state
+   for(let k of ['done','pending','seen','admins','sessions','codes','people','archives'])s[k]??={}
+   for(let k of ['pending','seen','sessions','codes'])for(let [id,v] of Object.entries(s[k]))if(v.exp<Date.now())delete s[k][id]
+   let result=await fn(s)
+   if(result!==null)await c.query('UPDATE romeu_gig_v3 SET state=$1 WHERE id=1',[JSON.stringify(s)])
+   await c.query('COMMIT');return result
+  }catch(e){await c.query('ROLLBACK');throw e}finally{c.release()}
+ }
+ async function message(from,id,text,stamp){
+  let t=clean(text),who=hash(from),mid=hash(id),now=Date.now()
+  return tx(s=>{
+   let owner=admin(from),role=owner?{name:'Gestão'}:s.people[who]
+   if(!role)role={name:'WhatsApp • '+from.slice(-4)}
+   if(s.seen[mid])return s.seen[mid].sent?'':s.seen[mid].reply
+   if(!owner&&Object.keys(s.seen).length>3000)return null;let reply='',pending=s.pending[who]
+   try{
+    if(t==='PAINEL GIG'&&!owner)return 'Painel restrito à gestão.';if(t==='PAINEL GIG'&&owner){
+     const code=crypto.randomBytes(8).toString('hex')
+     s.codes={[hash(code)]:{exp:now+300000}}
+     reply='Código da gestão válido por 5 minutos. Não compartilhe.\n'+code+'\n'+origin
+    }else if(t==='SIM'||t==='CORRIGIR'){
+     if(!pending)return null
+     if(stamp&&stamp<pending.stamp)return ''
+     delete s.pending[who]
+     if(t==='CORRIGIR')reply='Proposta cancelada. Reenvie o informativo completo corrigido.'
+     else{
+      assert(pending.version===s.version&&(!role.turn||pending.turn===role.turn),'Escala alterada. Reenvie o informativo.')
+      assert(!s.done[pending.key],'Este turno já foi confirmado.')
+      s.done[pending.key]={...pending,by:role.name,actor:who,from,time:now}
+      reply='✅ Frequência registrada com sucesso!\n'+pending.summary
+     }
+    }else{
+     if(pending&&stamp&&stamp<pending.stamp)return ''
+     delete s.pending[who]
+     assert(s.month,'A gestão precisa importar a planilha uma vez no painel.')
+     let proposal=plan(s,text,role)
+     s.pending[who]={...proposal,version:s.version,exp:now+900000,stamp}
+     reply='Galeão • '+role.name+'\n'+proposal.summary+'\nConfirma os demais escalados como presentes? Responda SIM ou CORRIGIR em até 15 minutos.'
+    }
+   }catch(e){if(!e.message.startsWith('GIG '))throw e;reply=e.message.slice(4);if(!owner&&/fora da lista/.test(reply))reply='Há divergências com os registros existentes. Confira a relação com a gestão.'}
+   s.seen[mid]={reply,exp:now+86400000};return reply
+  })
+ }
+ async function api(req){
+  const respond=(obj,status=200)=>new Response(JSON.stringify(obj),{status,headers:{'Content-Type':'application/json','Access-Control-Allow-Origin':origin,'Cache-Control':'no-store','Vary':'Origin'}})
+  if(req.headers.get('origin')!==origin||req.method!=='POST')return respond({},403)
+  try{
+   const b=await req.json()
+   return respond(await tx(s=>{
+    let session=b.session
+    if(b.op==='login'){
+     let k=hash(String(b.code));assert(s.codes[k],'Código inválido ou vencido.')
+     delete s.codes[k];session=token();s.sessions[hash(session)]={exp:Date.now()+8*3600000}
+    }
+    assert(s.sessions[hash(String(session))],'Entre novamente com PAINEL GIG.')
+    if(b.op==='logout'){delete s.sessions[hash(session)];return {}}
+    if(b.op==='import'){
+     assert(/^20\d\d-(0[1-9]|1[012])$/.test(b.month)&&(!s.month||s.month<b.month),'Mês igual ou anterior ao atual.')
+     assert(Array.isArray(b.rows)&&b.rows.length&&b.rows.length<=380,'Cadastro inválido.')
+     let ids=new Set()
+     for(let r of b.rows){
+      assert(Number.isInteger(r.id)&&r.id>=20&&r.id<400&&!ids.has(r.id)&&typeof r.name==='string'&&r.name.trim()&&Array.isArray(r.days)&&r.days.length===31&&r.days.every(x=>typeof x==='string'&&x.length<16)&&turns.includes(r.turn)&&['','PAR','IMPAR','?','FORA'].includes(r.parity),'Confira nomes, turnos e códigos da planilha.')
+      ids.add(r.id)
+     }
+     if(s.month)s.archives[s.month]={rows:s.rows,done:s.done}
+     s.month=b.month;s.rows=b.rows;s.done={};s.pending={};s.version=Date.now()
+    }
+    if(b.op==='register'){
+     assert(/^55\d{10,11}$/.test(b.phone)&&turns.includes(b.turn)&&b.name.trim()&&b.name.length<60,'Confira telefone, nome e turno.')
+     let k=hash(b.phone);s.people[k]={name:b.name,turn:b.turn,end:b.phone.slice(-4)};delete s.pending[k]
+    }
+    if(b.op==='remove'){delete s.people[b.id];delete s.pending[b.id]}
+    if(b.op==='edit'){
+     let r=s.rows.find(x=>x.id===b.id)
+     assert(r&&turns.includes(b.turn)&&['','PAR','IMPAR','FORA'].includes(b.parity),'Confira o cadastro.')
+     Object.assign(r,{turn:b.turn,parity:b.parity});s.version=Date.now();s.pending={}
+    }
+    if(b.op==='reopen'){
+     let v=s.done[b.key];assert(v&&b.reason?.trim(),'Informe o motivo.')
+     ;(s.audit??=[]).push({old:v,month:s.month,reason:b.reason,time:Date.now()});delete s.done[b.key];s.version=Date.now();s.pending={}
+    }
+    let view=s.archives[b.view]||s
+    return {session,month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
+   }))
+  }catch(e){return respond({error:e.message.startsWith('GIG ')?e.message.slice(4):'Operação indisponível. Tente novamente.'},400)}
+ }
+ return {message,api,sent:id=>tx(s=>{let v=s.seen[hash(id)];if(v){v.sent=true;delete v.reply}return true})}
+}
+
+return gigRuntime})();
 export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAudio,think=conversationalReply}={}){
-  const gig=new Map(), gigOrigin='https://romeu-gig-efetivo-4826.dewycream22.chatgpt.site';
-  function takeGig(request){
-    const headers={'Access-Control-Allow-Origin':gigOrigin,'Cache-Control':'no-store','Content-Type':'application/json','Vary':'Origin'};
-    return (async()=>{
-      if(request.method!=='POST'||request.headers.get('origin')!==gigOrigin)return new Response('{}',{status:403,headers});
-      const code=await request.text(),entry=gig.get(code);
-      if(!entry||entry.until<=Date.now())return new Response('{}',{status:410,headers});
-      gig.delete(code);
-      return new Response(JSON.stringify({text:entry.text}),{headers});
-    })()
-  }
-  function prepareGig(text){
-    const code=crypto.randomBytes(32).toString('hex');
-    if(gig.size>=100)return 'Fila de conferência cheia. Tente novamente em 15 minutos.';
-    gig.set(code,{text,until:Date.now()+900000});
-    setTimeout(()=>gig.delete(code),900000).unref();
-    return 'Galeão • Informativo recebido. Abra em até 15 minutos para conferir e lançar. Link individual de uso único, não encaminhe.\n'+gigOrigin+'/#gig='+code;
-  }
-  function isGig(text){
-    const t=packageNorm(text);
-    return /\bturno\s+(tarde|manha|noite|madrugada)\b/i.test(t)&&/\bfaltas?\b/i.test(t)&&/\bfolgas?\b/i.test(t)&&/\b\d{1,2}\/12\/2026\b/.test(text);
-  }
+  const gig=store?.gigPool?gigRuntime(store.gigPool,phone=>env.GIG_ADMIN?phone===env.GIG_ADMIN:allowed.size===1&&allowed.has(phone)):null;
   const allowed=new Set((env.AUTHORIZED_NUMBERS||'').split(',').map(n=>n.replace(/\D/g,'')).filter(Boolean));
   const ready=()=>!!(env.META_VERIFY_TOKEN&&env.META_APP_SECRET&&env.META_ACCESS_TOKEN&&env.META_PHONE_NUMBER_ID&&env.DATABASE_URL&&allowed.size);
   return async function handle(request){
@@ -449,8 +582,8 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
       });
     }
     if(url.pathname==='/'&&request.method==='GET')return new Response(homeHtml,{status:200,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-ancestors 'none'"}});
-    if(url.pathname==='/gig/review')return takeGig(request);
-    if(url.pathname==='/health'&&request.method==='GET')return json(200,{service:'romeu-whatsapp',version:'0.3.1',status:ready()&&env.OUTBOUND_ENABLED==='true'?'configured':'ready_for_setup',outbound:env.OUTBOUND_ENABLED==='true',meta_configured:!!(env.META_VERIFY_TOKEN&&env.META_APP_SECRET&&env.META_ACCESS_TOKEN&&env.META_PHONE_NUMBER_ID),database_configured:!!env.DATABASE_URL,allowlist_configured:allowed.size>0,audio_configured:speechReady(),ai_configured:aiReady(env)});
+    if(url.pathname==='/gig/v3')return gig?gig.api(request):json(503,{});
+    if(url.pathname==='/health'&&request.method==='GET')return json(200,{service:'romeu-whatsapp',version:'0.3.1',gig_v3:!!gig,gig_admin:!!env.GIG_ADMIN||allowed.size===1,status:ready()&&env.OUTBOUND_ENABLED==='true'?'configured':'ready_for_setup',outbound:env.OUTBOUND_ENABLED==='true',meta_configured:!!(env.META_VERIFY_TOKEN&&env.META_APP_SECRET&&env.META_ACCESS_TOKEN&&env.META_PHONE_NUMBER_ID),database_configured:!!env.DATABASE_URL,allowlist_configured:allowed.size>0,audio_configured:speechReady(),ai_configured:aiReady(env)});
     if(url.pathname==='/internal/romeu/audio'){
       if(request.method!=='POST')return json(405,{error:'method not allowed'});
       if(!centralAuthorized(request.headers.get('authorization'),env.ROMEU_INTERNAL_SECRET))return json(401,{error:'unauthorized'});
@@ -500,6 +633,19 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
           catch{errors++;console.warn('ILE opt-out requires retry');}
           continue;
         }
+        if(gig&&m.type==='text'&&m.id&&/^\d{8,16}$/.test(from)&&env.OUTBOUND_ENABLED==='true'&&ready()){
+          const body=m.text?.body||'',tag=packageNorm(body).replace(/[*_]/g,'').trim();
+          const report=/(?:informativo operacional|turno\s+(?:tarde|manha|noite|madrugada))/.test(tag)&&/\b(?:faltas?|folgas?|atestados?)\b/.test(tag);
+          if(report||['sim','corrigir','painel gig'].includes(tag)){
+            try{
+              const answer=await gig.message(from,m.id,body,Number(m.timestamp)||0);
+              if(answer!==null||report){
+                if(answer){await send(env,from,answer,m.id);await gig.sent(m.id)}
+                accepted++;continue
+              }
+            }catch{errors++;console.warn('GIG request requires retry');continue}
+          }
+        }
         // A registered Ilê member may receive only the welcome message, never private assistant access.
         if(m.type==='text'&&m.id&&store?.ile?.greet&&env.OUTBOUND_ENABLED==='true'&&(!allowed.has(from)||/\b(o chamado|ax[eé] em dia)\b/i.test(m.text?.body||''))){
           try{if(await store.ile.greet(from,m)){accepted++;continue;}}
@@ -517,11 +663,11 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
           if(isAudio){
             try{cmd=audioCommand(await transcribe(env,m.audio.id));}
             catch{cmd={action:'audioError'};console.warn('ROMEU audio transcription failed');}
-          }else cmd=isGig(m.text.body)?{action:'gigReview'}:parse(m.text.body);
+          }else cmd=parse(m.text.body);
           const r=await store.process({from,messageId:m.id,cmd,limit:Math.min(800,Math.max(1,Number(env.MAX_MONTHLY_REPLIES)||800))});
           if(r.skip){ignored++;continue;}
           const input=isAudio?cmd.transcript:m.text.body;
-          let response=cmd.action==='gigReview'?prepareGig(input):undefined;
+          let response;
           if(cmd.action==='learn'&&store.remember){
             try{await store.remember(from,m.id,cmd.content);response=reply(cmd,{learned:true});}catch{console.warn('ROMEU memory unavailable');}
           }
@@ -600,3 +746,4 @@ if(process.argv[1]&&new URL(import.meta.url).pathname===process.argv[1]){
   // Fixed public probe only; never sends a WhatsApp message or uses private context.
   void publicLookup({kind:'news',topic:''}).then(rows=>console.info('ROMEU PUBLIC NEWS PROBE '+(rows.length?'OK '+rows.length:'EMPTY'))).catch(()=>console.warn('ROMEU PUBLIC NEWS PROBE UNAVAILABLE'));
 }
+
