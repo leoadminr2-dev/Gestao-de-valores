@@ -427,6 +427,30 @@ const keyOf=(day,turn)=>day+'-'+turn;
 const count=(list,k)=>Object.values(list).filter(x=>x===k).length;
 const bad=m=>{throw new Error('GIG '+m)};
 const assert=(x,m)=>{if(!x)bad(m)};
+function supervisorReports(txt,role){
+ const lines=String(txt).split('\n'), blocks=[];let current=[],sender='';
+ const flush=()=>{if(current.length)blocks.push({sender,text:current.join('\n')});current=[]};
+ for(const line of lines){
+  const f=line.match(/^\s*\[\d{1,2}\/\d{1,2}(?:\/\d{2,4})?,[^\]]+\]\s*([^:]+):\s*(.*)$/);
+  if(f){if(/INFORMATIVO OPERACIONAL/i.test(clean(f[2])))flush();sender=f[1];current.push(f[2]);}
+  else current.push(line);
+ }flush();
+ return blocks.filter(b=>/\bFALTAS?\b/.test(clean(b.text))&&/\bFOLGAS?\b/.test(clean(b.text))).map(b=>{
+  const n=clean(b.sender||role.name),turn=/\bSOCORRO\b/.test(n)?'NOITE':/\b(EVELYN|TATIANA|VICTOR HUGO|CAIO LESSA)\b/.test(n)?'MANHA':null;
+  if(!turn)return b.text;
+  const raw=b.text.split('\n'),out=[];let cat='',finished=false;
+  for(const line of raw){const l=clean(line).replace(/^[^A-Z0-9]+/,'');
+   if(/^LIDERANC|^EFETIVO OPERACIONAL/.test(l)){finished=true;cat='';}
+   if(finished)continue;
+   if(/^FALTAS?\s*:/.test(l)){cat='F';out.push(line);continue;}
+   if(/^FOLGAS?\s*:/.test(l)){cat='O';out.push(line);continue;}
+   if(cat&&l)out.push(line.replace(/^(\s*[^A-Za-zÀ-ÿ]*)Supervisor[a]?\s+/i,'$1'));
+   else if(/DATA|INFORMATIVO|PLANTAO|TURNO/.test(l))out.push(line.replace(/TURNO\s+(MANHÃ|MANHA|TARDE|NOITE|MADRUGADA)/gi,'TURNO '+turn));
+  }
+  let normalized=out.join('\n');if(!/TURNO\s+(MANHA|TARDE|NOITE|MADRUGADA)/.test(clean(normalized)))normalized='TURNO '+turn+'\n'+normalized;
+  return normalized;
+ });
+}
 function plan(s,txt,role,review=null){
  const t=clean(txt),date=[...t.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g)],shift=[...t.matchAll(/TURNO\s+(MANHA|TARDE|NOITE|MADRUGADA)\b/g)]
  assert(date.length>=1&&new Set(date.map(x=>[+x[1],+x[2],+x[3]].join('/'))).size===1&&shift.length>=1&&new Set(shift.map(x=>x[1]==='MADRUGADA'?'NOITE':x[1])).size===1,'Confira as datas e os turnos dos informativos encaminhados.')
@@ -451,6 +475,7 @@ function plan(s,txt,role,review=null){
   if(/^\d+$/.test(l)&&totals[cat]===null){totals[cat]=+l;continue}
   items.push([cat,l.split('(')[0].trim()])
  }
+ for(let k of Object.keys(totals))if(totals[k]===null)totals[k]=items.filter(i=>i[0]===k).length;
  for(let k of new Set(['FN','FO',...Object.keys(totals)]))assert(totals[k]===items.filter(i=>i[0]===k).length,'Confira o total e os nomes em '+({FN:'Faltas',FO:'Folgas',FJ:'Atestados'})[k]+'.')
  const projected=s.rows.map(r=>{if(!r.manual?.[day])return r;let days=r.days.slice();days[day-1]=r.manual[day].code;return {...r,days}})
  const eligible=projected.filter(r=>(!r.exitDay||day<r.exitDay)&&(!r.start||day>=r.start)&&r.parity!=='FORA')
@@ -635,7 +660,15 @@ function gigRuntime(pool,admin){
      assert(s.month,'A gestão precisa importar a planilha uma vez no painel.')
      assert(!s.roll,'Novo mês aberto. A gestão precisa validar a escala.')
      assert(!s.restrict||known,'Envio restrito às lideranças cadastradas.')
-     let proposal=plan(s,text,role)
+     let reports=supervisorReports(text,role);
+     if(reports.length>1){
+      assert(owner,'Envio de vários turnos restrito à gestão.');
+      const proposals=reports.map(report=>({report,proposal:plan(s,report,role)}));
+      assert(new Set(proposals.map(x=>x.proposal.key)).size===proposals.length,'Há informativos repetidos para o mesmo turno. Confira na gestão.');
+      for(const {report,proposal} of proposals){const ticket=hash(who+'|'+s.month+'|'+proposal.key);s.issues[ticket]={from,time:now,month:s.month,text:proposal.summary,report:report.slice(0,6000),proposal:{...proposal,review:true,checks:proposal.checks||[],needs:proposal.needs||[],extra:proposal.extra||[]}}}
+      reply='📋 Informativos separados automaticamente. Confira no painel antes de lançar.\n'+proposals.map(x=>x.proposal.summary).join('\n');
+     }else{
+     let proposal=plan(s,reports[0]||text,role)
      let ticket=hash(who+'|'+s.month+'|'+proposal.key)
      if(proposal.review){
       assert(s.issues[ticket]||Object.keys(s.issues).length<200,'A gestão deve liberar a fila de pendências.')
@@ -645,6 +678,7 @@ function gigRuntime(pool,admin){
      delete s.issues[ticket]
      s.pending[who]={...proposal,version:s.version,exp:now+900000,stamp}
      reply='Galeão • '+role.name+'\n'+proposal.summary+'\nConfirma os demais escalados como presentes? Responda SIM ou CORRIGIR em até 15 minutos.'}
+     }
     }
    }catch(e){if(!e.message.startsWith('GIG '))throw e;reply=e.message.slice(4);if(s.month&&!/já foi|restrito/.test(reply)&&Object.keys(s.issues).length<200)s.issues[mid]={text:reply.slice(0,200),time:now,month:s.month,from};if(!owner&&/fora da lista/.test(reply))reply='Há divergências com os registros existentes. Confira a relação com a gestão.'}
    s.seen[mid]={reply,exp:now+86400000};return reply
