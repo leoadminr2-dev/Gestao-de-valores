@@ -427,29 +427,160 @@ const keyOf=(day,turn)=>day+'-'+turn;
 const count=(list,k)=>Object.values(list).filter(x=>x===k).length;
 const bad=m=>{throw new Error('GIG '+m)};
 const assert=(x,m)=>{if(!x)bad(m)};
+
+function authority(name){
+ const n=clean(name).replace(/[^A-Z ]/g,' ');
+ if(/\bSOCORRO\b/.test(n))return 'NOITE';
+ if(/\b(EVELYN|TATIANA|VICTOR HUGO)\b|\b(?:CAIO|KAYO)\b.*\bLESSA\b/.test(n))return 'DIA';
+ return '';
+}
 function supervisorReports(txt,role){
- const lines=String(txt).split('\n'), blocks=[];let current=[],sender='';
- const flush=()=>{if(current.length)blocks.push({sender,text:current.join('\n')});current=[]};
- for(const line of lines){
+ const blocks=[];let current=null,sender='';
+ const flush=()=>{if(current?.lines.length)blocks.push(current);current=null};
+ for(let line of String(txt).split(/\r?\n/)){
   const f=line.match(/^\s*\[\d{1,2}\/\d{1,2}(?:\/\d{2,4})?,[^\]]+\]\s*([^:]+):\s*(.*)$/);
-  if(f){if(/INFORMATIVO OPERACIONAL/i.test(clean(f[2])))flush();sender=f[1];current.push(f[2]);}
-  else current.push(line);
- }flush();
- return blocks.filter(b=>/\bFALTAS?\b/.test(clean(b.text))&&/\bFOLGAS?\b/.test(clean(b.text))).map(b=>{
-  const n=clean(b.sender||role.name),turn=/\bSOCORRO\b/.test(n)?'NOITE':/\b(EVELYN|TATIANA|VICTOR HUGO|CAIO LESSA)\b/.test(n)?'MANHA':null;
-  if(!turn)return b.text;
-  const raw=b.text.split('\n'),out=[];let cat='',finished=false;
-  for(const line of raw){const l=clean(line).replace(/^[^A-Z0-9]+/,'');
-   if(/^LIDERANC|^EFETIVO OPERACIONAL/.test(l)){finished=true;cat='';}
-   if(finished)continue;
-   if(/^FALTAS?\s*:/.test(l)){cat='F';out.push(line);continue;}
-   if(/^FOLGAS?\s*:/.test(l)){cat='O';out.push(line);continue;}
-   if(cat&&l)out.push(line.replace(/^(\s*[^A-Za-zÀ-ÿ]*)Supervisor[a]?\s+/i,'$1'));
-   else if(/DATA|INFORMATIVO|PLANTAO|TURNO/.test(l))out.push(line.replace(/TURNO\s+(MANHÃ|MANHA|TARDE|NOITE|MADRUGADA)/gi,'TURNO '+turn));
+  if(f){if(current&&sender&&clean(sender)!==clean(f[1]))flush();sender=f[1];line=f[2]}
+  const l=clean(line);
+  if(/INFORMATIVO\s+OPERACIONAL/.test(l)&&current?.lines.some(x=>/INFORMATIVO\s+OPERACIONAL|EFETIVO\s+OPERACIONAL/.test(clean(x))))flush();
+  if(!current)current={sender,lines:[]};
+  current.lines.push(line);
+ }
+ flush();
+ return blocks.filter(b=>b.lines.some(x=>/INFORMATIVO\s+OPERACIONAL|EFETIVO\s+OPERACIONAL|TURNO\s+(?:MANHA|TARDE|NOITE|MADRUGADA|DIURNO|NOTURNO)/.test(clean(x))));
+}
+const occurrenceCode=x=>/^FALTA/.test(x)?'FN':/^FOLGA/.test(x)?'FO':/^ATEST/.test(x)?'FJ':/^SUSP/.test(x)?'SUS':'P';
+function parseReport(s,b,role,owner){
+ const text=b.lines.join('\n'), t=clean(text),dates=[...t.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g)];
+ assert(dates.length&&new Set(dates.map(x=>[+x[1],+x[2],+x[3]].join('/'))).size===1,'Confira a data do informativo.');
+ const [,d,m,y]=dates[0],day=+d,dt=new Date(Date.UTC(+y,+m-1,day)),parity=day%2?'IMPAR':'PAR';
+ assert(s.month===y+'-'+m.padStart(2,'0')&&+m>=1&&+m<=12&&day>0&&dt.getUTCDate()===day&&s.month+'-'+String(day).padStart(2,'0')<=local().slice(0,10),'Confira a data e o mês aberto.');
+ assert(!s.closed?.[day],'Dia fechado. Consulte a gestão.');
+ const p=t.match(/PLANTAO\s+(IMPAR|PAR)\b/);assert(!p||p[1]===parity,'Confira o plantão informado.');
+ const supervisorLines=b.lines.map(clean).filter(l=>/^\W*SUPERVISOR(?:A)?\s*:/.test(l));
+ const header=t.match(/TURNO\s+(MANHA|TARDE|NOITE|MADRUGADA|DIURNO|NOTURNO)/)?.[1],normalized=header==='MADRUGADA'||header==='NOTURNO'?'NOITE':header==='DIURNO'?'DIA':header;
+ const scope=authority(b.sender)||authority(role.name)||supervisorLines.map(authority).find(Boolean)||normalized||role.turn;
+ assert(['DIA',...turns].includes(scope),'Não identifiquei o turno. Informe o nome da supervisão ou o horário.');
+ const scopeTurns=scope==='DIA'?['MANHA','TARDE']:[scope];
+ const assigned=authority(role.name)||role.turn;
+ assert(owner||assigned&&(assigned==='DIA'?scopeTurns.every(x=>x!=='NOITE'):scopeTurns.includes(assigned)),'Este turno não está no seu cadastro.');
+ let cat='',roster=false,lead=false,totals={},items=[],notes=[];
+ function add(code,val,summary=false){
+  let value=clean(val).replace(/^[^A-Z]+/,'').replace(/^(?:SUPERVISOR(?:A)?|ENCARREGAD[OA])\s+/,'').replace(/\([^)]*\)/g,' ').replace(/\s*[-–]\s*\d.*$/,'').replace(/\s+\d{1,2}(?::\d{2})?\s*H(?:S|ORAS?)?.*$/,'').replace(/[.,;:]+$/,'').replace(/\s+/g,' ').trim();
+  if(!value||/^(?:NENHUM[A]?|ZERO|SEM FALTAS|SEM FOLGAS|RF\b|APOIO DA SUPERVISAO|LIDERANCAS?\b)/.test(value)||!/[A-Z]/.test(value))return;
+  if(code==='FN'&&/\s+SUSPENSAO$/.test(value)){code='SUS';value=value.replace(/\s+SUSPENSAO$/,'')}
+  for(const name of value.split(/\s+E\s+(?=[A-Z])|[;•]/).map(x=>x.trim()).filter(Boolean))items.push({code,name,summary});
+ }
+ for(const raw of b.lines){
+  const line=clean(raw).replace(/^[^A-Z0-9]+/,'').trim();
+  if(!line)continue;
+  if(/^(?:INFORMATIVO OPERACIONAL|NFORMATIVO OPERACIONAL|DATA\b|PLANTAO\b|TURNO\b|\d{1,2}\/\d{1,2}\/\d{4})/.test(line))continue;
+  if(/^EFETIVO OPERACIONAL/.test(line)){roster=true;cat='';lead=false;continue}
+  if(/^LIDERANC/.test(line)){cat='';lead=false;continue}
+  if(/^ENCARREGADOS?\b/.test(line)){lead=true;cat='';continue}
+  let h=line.match(/^(FALTAS?|FOLGAS?|ATESTADOS?(?: MEDICOS?)?|SUSPENSOES?|PRESENCAS?|PRESENTES?)(?:\s+ESCALA)?\s*:\s*(.*)$/);
+  if(h){cat=occurrenceCode(h[1]);const tail=h[2].trim();
+   if(!roster&&cat!=='P'){totals[cat]=/^\d+$/.test(tail)?+tail:null;if(tail&&!/^\d+$/.test(tail))add(cat,tail,true)}
+   else if(tail&&!/^\d+$/.test(tail))add(cat,tail,false);
+   if(roster)cat='';continue;
   }
-  let normalized=out.join('\n');if(!/TURNO\s+(MANHA|TARDE|NOITE|MADRUGADA)/.test(clean(normalized)))normalized='TURNO '+turn+'\n'+normalized;
-  return normalized;
- });
+  if(!roster&&cat){
+   if(/^\d+$/.test(line)){if(totals[cat]===null)totals[cat]=+line;continue}
+   add(cat,line,true);continue
+  }
+  const supervisor=line.match(/^SUPERVISOR(?:A)?\s*:\s*(.+)$/);
+  if(supervisor){roster=true;add('P',supervisor[1]);continue}
+  if(roster&&lead){const leadName=line.match(/^(?:PIER|DOMESTICA|PUBLICA|PATIO|SAGUAO)\s*:\s*(.+)$/);if(leadName){add('P',leadName[1]);continue}if(!/^RF\b/.test(line))lead=false}
+  if(roster){const person=line.match(/^\d+\s*[.)-]\s*(.*)$/);if(person)add('P',person[1]);}
+ }
+ const distinct=items.filter((x,i)=>items.findIndex(y=>x.code===y.code&&x.name===y.name&&x.summary===y.summary)===i);
+ for(const code of Object.keys(totals)){
+  const got=distinct.filter(x=>x.summary&&(x.code===code||code==='FN'&&x.code==='SUS')).length;
+  if(totals[code]!==null&&got!==totals[code])notes.push('Total de '+(code==='FN'?'faltas':code==='FO'?'folgas':'ocorrências')+' divergente');
+ }
+ const complete=('FN' in totals)&&('FO' in totals)&&!notes.length;
+ assert(distinct.length||complete,'Não encontrei nomes ou ocorrências para lançar.');
+ return {day,scope,scopeTurns,parity,items:distinct,complete,notes};
+}
+const nameWords=v=>clean(v).replace(/[^A-Z ]/g,' ').split(/\s+/).filter(x=>x&&!['DA','DE','DO','DAS','DOS','E'].includes(x)).map(x=>x==='JR'?'JUNIOR':x);
+const phonetic=x=>x.replace(/PH/g,'F').replace(/([A-Z])\1+/g,'$1');
+function nearOne(a,b){
+ if(a===b)return true;if(Math.min(a.length,b.length)<4||Math.abs(a.length-b.length)>1)return false;
+ if(a.length===b.length)return [...a].filter((x,i)=>x!==b[i]).length===1;
+ if(a.length>b.length)[a,b]=[b,a];
+ for(let i=0;i<b.length;i++)if(b.slice(0,i)+b.slice(i+1)===a)return true;
+ return false;
+}
+function autoMatch(s,rows,item,p){
+ const words=nameWords(item.name),inScope=r=>p.scopeTurns.includes(r.turn),alias=Object.entries(s.aliases||{}).filter(([k])=>k.endsWith('|'+clean(item.name))).map(([,id])=>+id);
+ let found=rows.filter(r=>alias.includes(r.id));
+ const exact=r=>words.length&&words.every(w=>nameWords(r.name).includes(w));
+ if(!found.length)found=rows.filter(exact);
+ if(!found.length&&words.length>=2)found=rows.filter(r=>{const rw=nameWords(r.name);return words.every(w=>rw.some(v=>nearOne(w,v)))&&words.some(w=>rw.includes(w))});
+ if(!found.length&&words.length>=2)found=rows.filter(r=>{const rw=nameWords(r.name);return rw[0]===words[0]&&words.slice(1).every(w=>rw.some(v=>nearOne(phonetic(w),phonetic(v))))});
+ const scoped=found.filter(inScope);
+ if(scoped.length)found=scoped;
+ if(found.length>1&&words.length>=2){const leading=found.filter(r=>{const w=nameWords(r.name);return words.every((v,i)=>w[i]===v)});if(leading.length)found=leading;}
+ if(found.length>1&&item.code==='P'){const available=found.filter(r=>!['FE','FJ','IN','INSS','SUS','DES','NI'].includes(r.manual?.[p.day]?.code||r.days[p.day-1]));if(available.length)found=available;const manual=found.filter(r=>r.manual?.[p.day]?.code==='P');if(manual.length===1)found=manual;}
+ // Companion roster names can use the scheduled plantão as a tie-breaker; never infer absences among homonyms.
+ if(found.length>1&&item.code==='P'){const eligible=found.filter(r=>r.parity!== (p.parity==='PAR'?'IMPAR':'PAR'));if(eligible.length===1)found=eligible}
+ if(found.length>1&&item.code==='FO'){const prior=found.filter(r=>r.manual?.[p.day]?.code==='FO'||r.days[p.day-1]==='FO');if(prior.length===1)found=prior}
+ return {match:found.length===1&&inScope(found[0])?found[0]:null,candidates:found.filter(inScope)};
+}
+function autoApply(s,p,by,who,from,now){
+ const day=p.day,active=s.rows.filter(r=>(!r.exitDay||day<r.exitDay)&&(!r.start||day>=r.start)),rows=active.filter(r=>r.parity!=='FORA'),allDay=Object.values(s.done).filter(v=>v.day===day);
+ const planned=new Map(),blocked=new Set(),notes=[...p.notes],manualCodes=new Set(['P','FN','FO']),explicit=new Set();
+ s.autoReview??={};const review=s.autoReview[day]??={};
+ const relevant=r=>p.scopeTurns.includes(r.turn);
+ const status=r=>{const entry=allDay.find(v=>Object.hasOwn(v.map,r.id));return {entry,code:r.manual?.[day]?.code||entry?.map[r.id]||r.days[day-1]||''}};
+ const note=(name,reason)=>{const n=name+' — '+reason;if(!notes.includes(n))notes.push(n)};
+ // All named absences take precedence over repeated coverage/meal relief.
+ for(const item of [...p.items].sort((a,b)=>(a.code==='P')-(b.code==='P'))){
+  const {match:r,candidates}=autoMatch(s,rows,item,p);
+  if(!r){note(item.name,candidates.length?'confirmar qual colaborador':'não identificado no turno');for(const c of candidates){if(item.code==='P'&&planned.has(c.id)&&planned.get(c.id)!=='P')continue;blocked.add(c.id);review[c.id]='Confirmar '+item.name}continue}
+  if(blocked.has(r.id)&&item.code==='P')continue;
+  const old=planned.get(r.id);
+  if(old&&old!==item.code){
+   if(item.code==='P')continue;
+   blocked.add(r.id);planned.delete(r.id);review[r.id]='Ocorrências divergentes';note(r.name,'ocorrências divergentes');continue;
+  }
+  explicit.add(r.id);planned.set(r.id,item.code);
+ }
+ const changed={},maps={};
+ for(const turn of p.scopeTurns){const k=keyOf(day,turn);maps[turn]={...(s.done[k]?.map||{})}}
+ for(const r of rows.filter(relevant)){
+  const {entry,code:prior}=status(r),named=explicit.has(r.id),code=planned.get(r.id);
+  if(blocked.has(r.id)){if(!named&&p.complete&&r.parity&&r.parity!==p.parity&&r.parity!=='?'){delete review[r.id];planned.set(r.id,'FO');}else continue;}
+  if(review[r.id]&&!named)continue;
+  if(r.manual?.[day]){if(named&&prior!==code)note(r.name,'apontamento da gestão preservado');continue}
+  if(entry&&!p.scopeTurns.includes(entry.turn)){if(named&&prior!==code)note(r.name,'registro de outro turno preservado');continue}
+  if(prior&&!manualCodes.has(prior)&&(!named||prior!==code)){if(named)note(r.name,'ocorrência existente preservada');continue}
+  let next=code;
+  if(!next&&p.complete){
+   if(r.parity==='?')continue;
+   if(r.parity&&r.parity!==p.parity)next='FO';
+   else if(prior==='FN'||prior==='FO')next=prior;
+   else if(r.parity===p.parity||!clean(r.scale).includes('12X36'))next='P';
+   else if(prior==='P')next='P';
+  }
+  if(!next)continue;
+  if(named)delete review[r.id];
+  // Use the actual roster's turn, not the forwarded message's label.
+  for(const turn of p.scopeTurns)if(turn!==r.turn)delete maps[turn][r.id];
+  maps[r.turn][r.id]=next;
+  if(prior!==next||!entry)changed[r.id]=next;
+ }
+ for(const turn of p.scopeTurns){
+  const key=keyOf(day,turn),map=maps[turn];if(!Object.keys(map).length)continue;
+  const summary=day+'/'+s.month.slice(5)+' • '+turn+'\nPresenças '+count(map,'P')+' • Faltas '+count(map,'FN')+' • Folgas '+count(map,'FO');
+  s.done[key]={...s.done[key],key,day,turn,map,summary,by,actor:who,from,time:now};
+ }
+ ;(s.audit??=[]).push({month:s.month,key:day+'-'+p.scope,by,time:now,action:'Informativo automático',changed:Object.keys(changed).length});
+ const ticket=hash('auto|'+s.month+'|'+day+'|'+p.scope);
+ if(p.complete&&!notes.length)for(const [id,issue] of Object.entries(s.issues||{}))if(id!==ticket&&issue.month===s.month&&issue.proposal?.day===day&&p.scopeTurns.includes(issue.proposal.turn))delete s.issues[id];
+ if(notes.length)s.issues[ticket]={time:now,month:s.month,from,text:day+'/'+s.month.slice(5)+' • '+p.scope+' — '+notes.join('; ').slice(0,2500)};
+ else delete s.issues[ticket];
+ const total=Object.assign({},...Object.values(maps));
+ return {day,scope:p.scope,counts:{P:count(total,'P'),FN:count(total,'FN'),FO:count(total,'FO')},changed:Object.keys(changed).length,notes,review:Object.keys(review).length};
 }
 function plan(s,txt,role,review=null){
  const t=clean(txt),date=[...t.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g)],shift=[...t.matchAll(/TURNO\s+(MANHA|TARDE|NOITE|MADRUGADA)\b/g)]
@@ -535,6 +666,7 @@ function coverage9(s,day){
  let code=manual?.code||entry?.code||prior,why=''
  if(r.start>day&&!code)code='NI'
  if(clash.has(id))why='Dois turnos confirmados'
+ else if(s.autoReview?.[day]?.[id]&&!manual)why=s.autoReview[day][id]
  else if(!valid.has(code))why=code?'Código a revisar':r.parity==='FORA'?'Fora do apontamento automático':r.parity==='?'?'Escala indefinida':r.parity&&r.parity!==(day%2?'IMPAR':'PAR')?'Outro plantão':'Sem apontamento'
  const g=groups[turn]??={total:0,ok:0,left:0}
  g.total++
@@ -572,8 +704,8 @@ function daily(s,day){
  return ['Galeão • Prévia '+day+'/'+s.month.slice(5),'Tratativas '+ok+'/'+total+' • '+pct,'Pendentes '+left,...Object.entries(groups).map(([t,g])=>t+' '+g.ok+'/'+g.total+' • faltam '+g.left),Object.entries(totals).map(([c,n])=>(labels[c]||c)+' '+n).join(' • '),(s.closed?.[day]?'Dia fechado • ':'Em aberto • ')+'Turnos confirmados '+turns.filter(t=>s.done[day+'-'+t]).length+'/3'].join('\n')
 }
 function archive(s){
- s.archives[s.month]={rows:s.rows,done:s.done,model:s.model,closed:s.closed||{}};s.closed={}
- s.done={};s.pending={};s.model=null;s.version=Date.now()
+ s.archives[s.month]={rows:s.rows,done:s.done,model:s.model,closed:s.closed||{},autoReview:s.autoReview||{}};s.closed={}
+ s.done={};s.pending={};s.autoReview={};s.model=null;s.version=Date.now()
 }
 function revise(s,p,by){
  let v=s.done[p.key];assert(!s.closed?.[v?.day]&&!s.rows.find(r=>r.id===p.id)?.manual?.[v?.day],'Revise a correção pelo mapa de frequência.')
@@ -660,25 +792,15 @@ function gigRuntime(pool,admin){
      assert(s.month,'A gestão precisa importar a planilha uma vez no painel.')
      assert(!s.roll,'Novo mês aberto. A gestão precisa validar a escala.')
      assert(!s.restrict||known,'Envio restrito às lideranças cadastradas.')
-     let reports=supervisorReports(text,role);
-     if(reports.length>1){
-      assert(owner,'Envio de vários turnos restrito à gestão.');
-      const proposals=reports.map(report=>({report,proposal:plan(s,report,role)}));
-      assert(new Set(proposals.map(x=>x.proposal.key)).size===proposals.length,'Há informativos repetidos para o mesmo turno. Confira na gestão.');
-      for(const {report,proposal} of proposals){const ticket=hash(who+'|'+s.month+'|'+proposal.key);s.issues[ticket]={from,time:now,month:s.month,text:proposal.summary,report:report.slice(0,6000),proposal:{...proposal,review:true,checks:proposal.checks||[],needs:proposal.needs||[],extra:proposal.extra||[]}}}
-      reply='📋 Informativos separados automaticamente. Confira no painel antes de lançar.\n'+proposals.map(x=>x.proposal.summary).join('\n');
-     }else{
-     let proposal=plan(s,reports[0]||text,role)
-     let ticket=hash(who+'|'+s.month+'|'+proposal.key)
-     if(proposal.review){
-      assert(s.issues[ticket]||Object.keys(s.issues).length<200,'A gestão deve liberar a fila de pendências.')
-      s.issues[ticket]={from,time:now,month:s.month,text:proposal.summary,report:text.slice(0,6000),proposal}
-      reply='📋 Recebido • '+proposal.summary+'\nEncaminhado à gestão. Nenhuma presença lançada. Não precisa reenviar.'
-     }else{
-     delete s.issues[ticket]
-     s.pending[who]={...proposal,version:s.version,exp:now+900000,stamp}
-     reply='Galeão • '+role.name+'\n'+proposal.summary+'\nConfirma os demais escalados como presentes? Responda SIM ou CORRIGIR em até 15 minutos.'}
-     }
+     assert(known,'Envio restrito à gestão e às lideranças cadastradas.');
+     const reports=supervisorReports(text,role);
+     assert(reports.length,'Envie o informativo com data e efetivo.');
+     const parsed=reports.map(b=>parseReport(s,b,role,owner));
+     // Same date/physical shift: combine summary and roster, even if forwarded independently.
+     const groups=new Map();
+     for(const p of parsed){const k=p.day+'-'+p.scope;const old=groups.get(k);if(old){old.items.push(...p.items);old.complete||=p.complete;old.notes.push(...p.notes)}else groups.set(k,p)}
+     const results=[...groups.values()].map(p=>autoApply(s,p,role.name,who,from,now));
+     reply=results.map(r=>'✅ '+r.day+'/'+s.month.slice(5)+' • '+(r.scope==='DIA'?'06h–18h':r.scope==='NOITE'?'Noturno':r.scope)+'\nPresenças: '+r.counts.P+' | Folgas: '+r.counts.FO+' | Faltas: '+r.counts.FN+(r.notes.length?'\nConferir: '+r.notes.slice(0,8).join('; ')+(r.notes.length>8?' • demais no painel':''):'\nApontamento atualizado.')).join('\n\n');
     }
    }catch(e){if(!e.message.startsWith('GIG '))throw e;reply=e.message.slice(4);if(s.month&&!/já foi|restrito/.test(reply)&&Object.keys(s.issues).length<200)s.issues[mid]={text:reply.slice(0,200),time:now,month:s.month,from};if(!owner&&/fora da lista/.test(reply))reply='Há divergências com os registros existentes. Confira a relação com a gestão.'}
    s.seen[mid]={reply,exp:now+86400000};return reply
@@ -717,7 +839,7 @@ function gigRuntime(pool,admin){
      if(s.month&&s.month!==b.month)archive(s);s.aliases={};s.roll=false;s.model=!!b.model
      const former=new Set((s.rows||[]).filter(r=>r.exitDay).map(r=>clean(r.name)))
      for(const row of b.rows){delete row.exitDay;delete row.manual;if(former.has(clean(row.name)))row.exitDay=1}
-     s.month=b.month;s.rows=b.rows;s.done={};s.pending={};s.version=Date.now()
+     s.month=b.month;s.rows=b.rows;s.done={};s.pending={};s.autoReview={};s.version=Date.now()
     }
     if(b.op==='add'){
      assert(s.month&&b.month===s.month&&typeof b.name==='string'&&b.name.trim().length>=3&&b.name.length<110&&b.job.trim()&&b.job.length<60&&b.scale.trim()&&b.scale.length<25&&turns.includes(b.turn)&&['','PAR','IMPAR'].includes(b.parity)&&(!clean(b.scale).includes('12X36')||b.parity),'Confira nome, função, escala, turno e plantão.')
@@ -881,7 +1003,7 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
     }
     if(url.pathname==='/'&&request.method==='GET')return new Response(homeHtml,{status:200,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-ancestors 'none'"}});
     if(url.pathname==='/gig/v3')return gig?gig.api(request):json(503,{});
-    if(url.pathname==='/health'&&request.method==='GET')return json(200,{service:'romeu-whatsapp',version:'0.3.1',gig_v3:!!gig,gig_owner_access:!!env.GIG_OWNER_BRIDGE_V8,gig_admin:!!env.GIG_ADMIN||allowed.size===1,status:ready()&&env.OUTBOUND_ENABLED==='true'?'configured':'ready_for_setup',outbound:env.OUTBOUND_ENABLED==='true',meta_configured:!!(env.META_VERIFY_TOKEN&&env.META_APP_SECRET&&env.META_ACCESS_TOKEN&&env.META_PHONE_NUMBER_ID),database_configured:!!env.DATABASE_URL,allowlist_configured:allowed.size>0,audio_configured:speechReady(),ai_configured:aiReady(env)});
+    if(url.pathname==='/health'&&request.method==='GET')return json(200,{service:'romeu-whatsapp',version:'0.3.2',gig_v3:!!gig,gig_owner_access:!!env.GIG_OWNER_BRIDGE_V8,gig_admin:!!env.GIG_ADMIN||allowed.size===1,status:ready()&&env.OUTBOUND_ENABLED==='true'?'configured':'ready_for_setup',outbound:env.OUTBOUND_ENABLED==='true',meta_configured:!!(env.META_VERIFY_TOKEN&&env.META_APP_SECRET&&env.META_ACCESS_TOKEN&&env.META_PHONE_NUMBER_ID),database_configured:!!env.DATABASE_URL,allowlist_configured:allowed.size>0,audio_configured:speechReady(),ai_configured:aiReady(env)});
     if(url.pathname==='/internal/romeu/audio'){
       if(request.method!=='POST')return json(405,{error:'method not allowed'});
       if(!centralAuthorized(request.headers.get('authorization'),env.ROMEU_INTERNAL_SECRET))return json(401,{error:'unauthorized'});
@@ -933,7 +1055,7 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
         }
         if(gig&&m.type==='text'&&m.id&&/^\d{8,16}$/.test(from)&&env.OUTBOUND_ENABLED==='true'&&ready()){
           const body=m.text?.body||'',tag=packageNorm(body).replace(/[*_]/g,'').trim();
-          const report=/(?:informativo operacional|turno\s+(?:tarde|manha|noite|madrugada))/.test(tag)&&/\b(?:faltas?|folgas?|atestados?)\b/.test(tag);
+          const report=/(?:informativo operacional|efetivo operacional|turno\s+(?:tarde|manha|noite|madrugada|diurno|noturno))/.test(tag)&&/\b(?:faltas?|folgas?|atestados?|efetivo operacional)\b/.test(tag);
           if(report||gig.query(body)||tag.startsWith('resumo gig ')||/^corrigir .*para (atestado|fj)/.test(tag)||['sim','corrigir','painel gig','resumo gig','ativar alertas gig','parar alertas gig'].includes(tag)){
             try{
               const answer=await gig.message(from,m.id,body,Number(m.timestamp)||0);
