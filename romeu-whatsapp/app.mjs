@@ -449,6 +449,8 @@ function supervisorReports(txt,role){
  return blocks.filter(b=>b.lines.some(x=>/INFORMATIVO\s+OPERACIONAL|EFETIVO\s+OPERACIONAL|TURNO\s+(?:MANHA|TARDE|NOITE|MADRUGADA|DIURNO|NOTURNO)/.test(clean(x))));
 }
 const reportedHours=v=>{const m=clean(v).match(/\b([01]?\d|2[0-3])(?::([0-5]\d))?\s*(?:HS?|HORAS?)?\s*(?:AS|A|ATE|[-–])\s*([01]?\d|2[0-3])(?::([0-5]\d))?\s*(?:HS?|HORAS?)?\b/);return m?m[1].padStart(2,'0')+':'+(m[2]||'00')+'–'+m[3].padStart(2,'0')+':'+(m[4]||'00'):''};
+const placeholderName=v=>/^(?:EM CONTRATACAO|A CONTRATAR|AGUARDANDO CONTRATACAO|VAGA(?: EM ABERTO)?|SEM COLABORADOR|SEM FUNCIONARIO|SEM EFETIVO|POSTO VAGO|NAO PREENCHIDO|NAO DEFINIDO|A DEFINIR)$/i.test(clean(v));
+const personName=v=>clean(v).replace(/^(?:SUPERVISOR(?:A)?|ENCARREGAD[OA])\s*:?\s+/,'').trim();
 const occurrenceCode=x=>/^FALTA/.test(x)?'FN':/^FOLGA/.test(x)?'FO':/^ATEST/.test(x)?'FJ':/^SUSP/.test(x)?'SUS':'P';
 function parseReport(s,b,role,owner){
  const text=b.lines.join('\n'), t=clean(text),dates=[...t.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g)];
@@ -467,10 +469,10 @@ function parseReport(s,b,role,owner){
  let cat='',roster=false,lead=false,totals={},items=[],notes=[];
  function add(code,val,summary=false){
   const info=clean(val),hours=reportedHours(info),scale=info.match(/\b(12\s*[X×]\s*36|5\s*[X×]\s*2|6\s*[X×]\s*[12])\b/)?.[1]?.replace(/[\s×]/g,x=>x==='×'?'X':'')||'';
-  let value=info.replace(/^[^A-Z]+/,'').replace(/^(?:SUPERVISOR(?:A)?|ENCARREGAD[OA])\s+/,'').replace(/\([^)]*\)/g,' ').replace(/\s+(?:ESCALA\s*:?)?\s*(?:12\s*[X×]\s*36|5\s*[X×]\s*2|6\s*[X×]\s*[12])\s*$/,'').replace(/\s*[-–]\s*\d.*$/,'').replace(/\s+\d{1,2}(?::\d{2})?\s*H(?:S|ORAS?)?.*$/,'').replace(/[.,;:]+$/,'').replace(/\s+/g,' ').trim();
-  if(!value||/^(?:NENHUM[A]?|ZERO|SEM FALTAS|SEM FOLGAS|RF\b|APOIO DA SUPERVISAO|LIDERANCAS?\b)/.test(value)||!/[A-Z]/.test(value))return;
+  let value=personName(info.replace(/^[^A-Z]+/,'')).replace(/\([^)]*\)/g,' ').replace(/\s+(?:ESCALA\s*:?)?\s*(?:12\s*[X×]\s*36|5\s*[X×]\s*2|6\s*[X×]\s*[12])\s*$/,'').replace(/\s*[-–]\s*\d.*$/,'').replace(/\s+\d{1,2}(?::\d{2})?\s*H(?:S|ORAS?)?.*$/,'').replace(/[.,;:]+$/,'').replace(/\s+/g,' ').trim();
+  if(!value||placeholderName(value)||/^(?:NENHUM[A]?|ZERO|SEM FALTAS|SEM FOLGAS|RF\b|APOIO DA SUPERVISAO|LIDERANCAS?\b)/.test(value)||!/[A-Z]/.test(value))return;
   if(code==='FN'&&/\s+SUSPENSAO$/.test(value)){code='SUS';value=value.replace(/\s+SUSPENSAO$/,'')}
-  for(const name of value.split(/\s+E\s+(?=[A-Z])|[;•]/).map(x=>x.trim()).filter(Boolean))items.push({code,name,summary,hours,scale});
+  for(const name of value.split(/\s+E\s+(?=[A-Z])|[;•]/).map(personName).filter(x=>x&&!placeholderName(x)))items.push({code,name,summary,hours,scale});
  }
  for(const raw of b.lines){
   const line=clean(raw).replace(/^[^A-Z0-9]+/,'').trim();
@@ -501,7 +503,7 @@ function parseReport(s,b,role,owner){
  }
  const complete=('FN' in totals)&&('FO' in totals)&&!notes.length;
  assert(distinct.length||complete,'Não encontrei nomes ou ocorrências para lançar.');
- return {day,scope,scopeTurns,parity,items:distinct,complete,notes};
+ return {day,scope,scopeTurns,parity,items:distinct,complete,hasSummary:Object.keys(totals).length>0,notes};
 }
 const nameWords=v=>clean(v).replace(/[^A-Z ]/g,' ').split(/\s+/).filter(x=>x&&!['DA','DE','DO','DAS','DOS','E'].includes(x)).map(x=>x==='JR'?'JUNIOR':x);
 const phonetic=x=>x.replace(/PH/g,'F').replace(/([A-Z])\1+/g,'$1');
@@ -512,13 +514,29 @@ function nearOne(a,b){
  for(let i=0;i<b.length;i++)if(b.slice(0,i)+b.slice(i+1)===a)return true;
  return false;
 }
+function nameDistance(a,b){
+ let d=Array.from({length:b.length+1},(_,i)=>i);
+ for(let i=1;i<=a.length;i++){let n=[i];for(let j=1;j<=b.length;j++)n[j]=Math.min(n[j-1]+1,d[j]+1,d[j-1]+(a[i-1]===b[j-1]?0:1));d=n}
+ return d[b.length];
+}
+function suggestedNames(rows,name){
+ const w=nameWords(personName(name));if(!w.length)return [];
+ const scored=rows.map(r=>{
+  const rw=nameWords(r.name);if(!rw.length)return {r,score:99};
+  if(w.length===1){const d=nameDistance(w[0],rw[0]);return {r,score:d<=1&&w[0].length>=4?d:99}}
+  if(w[0]!==rw[0]&&!nearOne(w[0],rw[0]))return {r,score:99};
+  let score=0;for(const token of w){const distance=Math.min(...rw.map(v=>nameDistance(phonetic(token),phonetic(v))));if(distance>(token.length>=6?2:1))return {r,score:99};score+=distance}
+  return {r,score:score<=2?score:99}
+ }).filter(x=>x.score<99).sort((x,y)=>x.score-y.score);
+ if(!scored.length)return [];
+ return scored.filter(x=>x.score===scored[0].score).slice(0,5).map(x=>x.r);
+}
 function autoMatch(s,rows,item,p){
- const words=nameWords(item.name),inScope=r=>p.scopeTurns.includes(r.turn),alias=Object.entries(s.aliases||{}).filter(([k])=>k.endsWith('|'+clean(item.name))).map(([,id])=>+id);
+ const words=nameWords(personName(item.name)),inScope=r=>p.scopeTurns.includes(r.turn),alias=Object.entries(s.aliases||{}).filter(([k])=>k.endsWith('|'+clean(item.name))).map(([,id])=>+id);
  let found=rows.filter(r=>alias.includes(r.id));
  const exact=r=>words.length&&words.every(w=>nameWords(r.name).includes(w));
  if(!found.length)found=rows.filter(exact);
- if(!found.length&&words.length>=2)found=rows.filter(r=>{const rw=nameWords(r.name);return words.every(w=>rw.some(v=>nearOne(w,v)))&&words.some(w=>rw.includes(w))});
- if(!found.length&&words.length>=2)found=rows.filter(r=>{const rw=nameWords(r.name);return rw[0]===words[0]&&words.slice(1).every(w=>rw.some(v=>nearOne(phonetic(w),phonetic(v))))});
+ if(!found.length)return {match:null,candidates:suggestedNames(rows.filter(inScope),item.name)};
  const scoped=found.filter(inScope);
  if(scoped.length)found=scoped;
  if(found.length>1&&words.length>=2){const leading=found.filter(r=>{const w=nameWords(r.name);return words.every((v,i)=>w[i]===v)});if(leading.length)found=leading;}
@@ -536,7 +554,7 @@ function autoApply(s,p,by,who,from,now){
  const status=r=>{const entry=allDay.find(v=>Object.hasOwn(v.map,r.id));return {entry,code:r.manual?.[day]?.code||entry?.map[r.id]||r.days[day-1]||''}};
  const note=(name,reason)=>{const n=name+' — '+reason;if(!notes.includes(n))notes.push(n)};
  // All named absences take precedence over repeated coverage/meal relief.
- for(const item of [...p.items].sort((a,b)=>(a.code==='P')-(b.code==='P'))){
+ for(const item of [...p.items].filter(x=>!placeholderName(x.name)).sort((a,b)=>(a.code==='P')-(b.code==='P'))){
   const {match:r,candidates}=autoMatch(s,rows,item,p);
   if(!r){note(item.name,candidates.length?'confirmar qual colaborador':'não identificado no turno');follow.push({kind:'identity',name:item.name,code:item.code,reportHours:item.hours,reportScale:item.scale,candidates:candidates.map(c=>c.id)});if(item.code!=='P')needsComplete=true;for(const c of candidates){if(item.code==='P'&&planned.has(c.id)&&planned.get(c.id)!=='P')continue;blocked.add(c.id);review[c.id]='Confirmar '+item.name}continue}
   if(blocked.has(r.id)&&item.code==='P')continue;
@@ -709,17 +727,20 @@ function guideStage(s,g,t){
  }
 }
 function guidePrompt(s,g){
+ g.tasks=g.tasks.filter(t=>!placeholderName(t.name||''));g.deferred=g.deferred.filter(t=>!placeholderName(t.name||''));
  while(g.tasks.length){
   const t=g.tasks[0],group=guideGroup(g,t);
   if(!group||s.closed?.[t.day]){g.tasks.shift();continue}
   guideStage(s,g,t);
   if(g.tasks[0]!==t)continue;
+  if(t.stage==='name'&&!t.suggested&&!(t.candidates?.length)){t.suggested=true;const found=suggestedNames(s.rows.filter(r=>guideActive(r,t.day)&&group.turns.includes(r.turn)),t.name);if(found.length){t.candidates=found.map(r=>r.id);t.index=0;t.stage='identity'}}
   if(t.stage==='done'){g.tasks.shift();continue}
   let r=s.rows.find(x=>x.id===t.id),name=r?.name||t.name||'Colaborador',day=t.day+'/'+s.month.slice(5),head='📋 '+day+' • '+(t.scope==='DIA'?'Diurno':t.scope==='NOITE'?'Noturno':t.scope)+'\nPendência '+(g.tasks.length+g.deferred.length)+' restante(s)\n\n',q='';
   if(t.stage==='identity'){
    const c=s.rows.find(x=>x.id===t.candidates[t.index||0]);
    if(!c||!guideActive(c,t.day)){t.stage='name';continue}
-   q='“'+t.name+'” ('+(guideLabel[t.code]||t.code)+') é '+c.name+'?\n1 - Sim\n2 - Não\nPULAR - Não sei';
+   const label=[c.name,c.scale||'escala não informada',c.parity&&c.parity!=='?'?c.parity:'',c.turn].filter(Boolean).join(' • ');
+   q='“'+t.name+'” ('+(guideLabel[t.code]||t.code)+') corresponde a '+label+'?\n1 - Sim\n2 - Não\nPULAR - Não sei';
   }else if(t.stage==='name')q='Não identifiquei “'+name+'” na equipe.\nInforme NOME: nome completo, ou 2 - Não pertence a este efetivo, ou PULAR - Não sei.';
   else if(t.stage==='notTeam')q='Confirma que “'+name+'” não pertence ao efetivo deste dia?\n1 - Sim\n2 - Não';
   else if(t.stage==='scaleConfirm')q=name+(t.reportScale&&t.reportScale!==clean(r.scale)?'\nCadastro: '+(clean(r.scale)||'não informado')+' • Efetivo: '+t.reportScale:'')+'\nConfirma a escala '+(t.reportScale||clean(r.scale))+'?\n1 - Sim\n2 - Não\nPULAR - Não sei';
@@ -761,6 +782,7 @@ function guideAnswer(s,g,text,stamp){
  let t=g.tasks[0];if(!t)return guidePrompt(s,g);
  if(s.closed?.[t.day]){g.tasks.shift();guideIssueSync(s,g);return guidePrompt(s,g)}
  const n=text==='SIM'?'1':text==='NAO'?'2':text.trim(),r=s.rows.find(x=>x.id===t.id);
+ if(t.stage==='identity'&&/^NOME\s*:?\s+/.test(n))t.stage='name';
  const defer=()=>{g.deferred.push(g.tasks.shift());return 'Pendência mantida em aberto.\n\n'};
  let prefix='';
  if(n==='PULAR'||n==='NAO SEI'){prefix=defer();if(t.stage==='complete'||guideGroup(g,t)?.complete&&!g.tasks.some(x=>x.kind==='identity'&&x.day===t.day&&x.scope===t.scope))guideAddRemaining(s,g,guideGroup(g,t))}
@@ -1066,12 +1088,13 @@ function gigRuntime(pool,admin){
      const parsed=reports.map(b=>parseReport(s,b,role,owner));
      // Same date/physical shift: combine summary and roster, even if forwarded independently.
      const groups=new Map();
-     for(const p of parsed){const k=p.day+'-'+p.scope;const old=groups.get(k);if(old){old.items.push(...p.items);old.complete||=p.complete;old.notes.push(...p.notes)}else groups.set(k,p)}
-     const results=[...groups.values()].map(p=>{const result=autoApply(s,p,role.name,who,from,now);guideBegin(s,p,result,role,owner,who,from,stamp);return result});
+     for(const p of parsed){const k=p.day+'-'+p.scope;const old=groups.get(k);if(old){old.items.push(...p.items);old.complete||=p.complete;old.hasSummary||=p.hasSummary;old.notes.push(...p.notes)}else groups.set(k,p)}
+     const results=[...groups.values()].map(p=>{const previous=s.guides?.[who]?.groups?.[p.day+'|'+p.scope];if(!p.hasSummary&&!p.notes.length&&previous?.complete)p.complete=true;const result=autoApply(s,p,role.name,who,from,now);guideBegin(s,p,result,role,owner,who,from,stamp);return result});
      reply=results.map(r=>'📋 '+r.day+'/'+s.month.slice(5)+' • '+(r.scope==='DIA'?'06h–18h':r.scope==='NOITE'?'Noturno':r.scope)+'\nPresenças: '+r.counts.P+' | Folgas: '+r.counts.FO+' | Faltas: '+r.counts.FN+'\nRegistros seguros lançados.').join('\n\n');
      const g=s.guides?.[who];if(g)reply+='\n\n'+guidePrompt(s,g);
     }
    }catch(e){if(!e.message.startsWith('GIG '))throw e;reply=e.message.slice(4);if(s.month&&!/já foi|restrito/.test(reply)&&Object.keys(s.issues).length<200)s.issues[mid]={text:reply.slice(0,200),time:now,month:s.month,from};if(!owner&&/fora da lista/.test(reply))reply='Há divergências com os registros existentes. Confira a relação com a gestão.'}
+   if(known&&reply&&s.guides?.[who]?.month===s.month)s.guides[who].lastReply={text:reply.slice(0,4000),time:now};
    s.seen[mid]={reply,exp:now+86400000};return reply
   })
  }
