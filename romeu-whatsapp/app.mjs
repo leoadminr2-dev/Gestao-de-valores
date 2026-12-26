@@ -546,16 +546,22 @@ function autoMatch(s,rows,item,p){
  if(found.length>1&&item.code==='FO'){const prior=found.filter(r=>r.manual?.[p.day]?.code==='FO'||r.days[p.day-1]==='FO');if(prior.length===1)found=prior}
  return {match:found.length===1&&inScope(found[0])?found[0]:null,candidates:found.filter(inScope)};
 }
-function autoApply(s,p,by,who,from,now){
+function autoApply(s,p,by,who,from,now,owner=false){
  const day=p.day,active=s.rows.filter(r=>(!r.exitDay||day<r.exitDay)&&(!r.start||day>=r.start)),rows=active.filter(r=>r.parity!=='FORA'),allDay=Object.values(s.done).filter(v=>v.day===day);
  const planned=new Map(),details=new Map(),blocked=new Set(),notes=[...p.notes],manualCodes=new Set(['P','FN','FO']),explicit=new Set(),follow=[];let needsComplete=false;
  s.autoReview??={};const review=s.autoReview[day]??={};
- const relevant=r=>p.scopeTurns.includes(r.turn);
+ const relevant=r=>p.scopeTurns.includes(r.turn)||planned.get(r.id)==='P';
+ const reportedOutside={};
  const status=r=>{const entry=allDay.find(v=>Object.hasOwn(v.map,r.id));return {entry,code:r.manual?.[day]?.code||entry?.map[r.id]||r.days[day-1]||''}};
  const note=(name,reason)=>{const n=name+' — '+reason;if(!notes.includes(n))notes.push(n)};
  // All named absences take precedence over repeated coverage/meal relief.
  for(const item of [...p.items].filter(x=>!placeholderName(x.name)).sort((a,b)=>(a.code==='P')-(b.code==='P'))){
-  const {match:r,candidates}=autoMatch(s,rows,item,p);
+  let {match:r,candidates}=autoMatch(s,rows,item,p);
+  if(owner&&item.code==='P'&&!r){
+   const full=clean(personName(item.name));
+   const same=rows.filter(x=>clean(x.name)===full);
+   if(nameWords(full).length>=2&&same.length===1)r=same[0];
+  }
   if(!r){note(item.name,candidates.length?'confirmar qual colaborador':'não identificado no turno');follow.push({kind:'identity',name:item.name,code:item.code,reportHours:item.hours,reportScale:item.scale,candidates:candidates.map(c=>c.id)});if(item.code!=='P')needsComplete=true;for(const c of candidates){if(item.code==='P'&&planned.has(c.id)&&planned.get(c.id)!=='P')continue;blocked.add(c.id);review[c.id]='Confirmar '+item.name}continue}
   if(blocked.has(r.id)&&item.code==='P')continue;
   const old=planned.get(r.id);
@@ -584,9 +590,23 @@ function autoApply(s,p,by,who,from,now){
   }
   if(!next)continue;
   const detail=details.get(r.id)||{},knownHours=r.daySchedule?.[day]?.hours||r.hours||'',hoursConflict=detail.hours&&((knownHours&&reportedHours(knownHours)!==detail.hours)||guideHourShiftConflict(detail.hours,r.turn)),scaleConflict=detail.scale&&detail.scale!==clean(r.scale),parityConflict=next==='P'&&clean(r.scale)==='12X36'&&['PAR','IMPAR'].includes(r.parity)&&r.parity!==p.parity;
-  if(named&&(!guideScheduled(r)||r.missing||hoursConflict||scaleConflict||parityConflict)){review[r.id]=scaleConflict?'Escala divergente':parityConflict?'Presença em outro plantão':hoursConflict?'Horário divergente':'Escala ou turno a confirmar';follow.push({kind:'identity',id:r.id,name:r.name,code:next,reportHours:detail.hours,reportScale:detail.scale,candidates:[r.id],stage:'prepare'});continue}
+  if(named&&next==='P'&&(entry||prior==='FN')&&prior!=='P'){
+   note(r.name,'conflito com ocorrência já informada');review[r.id]='Ocorrências divergentes';follow.push({kind:'person',id:r.id,name:r.name,stage:'status'});continue;
+  }
+  if(named&&next==='P'){
+   if(/^Presença em outro plantão$|^Confirmar /i.test(review[r.id]||''))delete review[r.id];
+   if(!p.scopeTurns.includes(r.turn)){
+    if(!prior||prior==='FO'){
+     r.manual??={};r.manual[day]={code:'P',by,time:now,reason:'Presença explícita no efetivo '+p.scope};
+     changed[r.id]='P';
+     (s.audit??=[]).push({month:s.month,key:day+'-'+p.scope,day,id:r.id,by,time:now,action:'Presença fora do turno cadastrado',antes:prior,code:'P'});
+    }
+    reportedOutside[r.id]='P';continue;
+   }
+  }
+  if(named&&next!=='P'&&(!guideScheduled(r)||r.missing||hoursConflict||scaleConflict||parityConflict)){review[r.id]=scaleConflict?'Escala divergente':parityConflict?'Presença em outro plantão':hoursConflict?'Horário divergente':'Escala ou turno a confirmar';follow.push({kind:'identity',id:r.id,name:r.name,code:next,reportHours:detail.hours,reportScale:detail.scale,candidates:[r.id],stage:'prepare'});continue}
   if(named&&detail.hours){r.daySchedule??={};r.daySchedule[day]={...(r.daySchedule[day]||{}),scale:r.scale,parity:r.parity,hours:detail.hours,turn:r.turn,by,time:now};}
-  if(named)delete review[r.id];
+  if(named&&next!=='P')delete review[r.id];
   // Use the actual roster's turn, not the forwarded message's label.
   for(const turn of p.scopeTurns)if(turn!==r.turn)delete maps[turn][r.id];
   maps[r.turn][r.id]=next;
@@ -602,7 +622,7 @@ function autoApply(s,p,by,who,from,now){
  if(p.complete&&!notes.length)for(const [id,issue] of Object.entries(s.issues||{}))if(id!==ticket&&issue.month===s.month&&issue.proposal?.day===day&&p.scopeTurns.includes(issue.proposal.turn))delete s.issues[id];
  if(notes.length)s.issues[ticket]={time:now,month:s.month,from,text:day+'/'+s.month.slice(5)+' • '+p.scope+' — '+notes.join('; ').slice(0,2500)};
  else delete s.issues[ticket];
- const total=Object.assign({},...Object.values(maps));
+ const total=Object.assign({},reportedOutside,...Object.values(maps));
  return {day,scope:p.scope,counts:{P:count(total,'P'),FN:count(total,'FN'),FO:count(total,'FO')},changed:Object.keys(changed).length,notes,review:Object.keys(review).length,follow,needsComplete};
 }
 
@@ -1089,7 +1109,7 @@ function gigRuntime(pool,admin){
      // Same date/physical shift: combine summary and roster, even if forwarded independently.
      const groups=new Map();
      for(const p of parsed){const k=p.day+'-'+p.scope;const old=groups.get(k);if(old){old.items.push(...p.items);old.complete||=p.complete;old.hasSummary||=p.hasSummary;old.notes.push(...p.notes)}else groups.set(k,p)}
-     const results=[...groups.values()].map(p=>{const previous=s.guides?.[who]?.groups?.[p.day+'|'+p.scope];if(!p.hasSummary&&!p.notes.length&&previous?.complete)p.complete=true;const result=autoApply(s,p,role.name,who,from,now);guideBegin(s,p,result,role,owner,who,from,stamp);return result});
+     const results=[...groups.values()].map(p=>{const previous=s.guides?.[who]?.groups?.[p.day+'|'+p.scope];if(!p.hasSummary&&!p.notes.length&&previous?.complete)p.complete=true;const result=autoApply(s,p,role.name,who,from,now,owner);guideBegin(s,p,result,role,owner,who,from,stamp);return result});
      reply=results.map(r=>'📋 '+r.day+'/'+s.month.slice(5)+' • '+(r.scope==='DIA'?'06h–18h':r.scope==='NOITE'?'Noturno':r.scope)+'\nPresenças: '+r.counts.P+' | Folgas: '+r.counts.FO+' | Faltas: '+r.counts.FN+'\nRegistros seguros lançados.').join('\n\n');
      const g=s.guides?.[who];if(g)reply+='\n\n'+guidePrompt(s,g);
     }
