@@ -434,6 +434,19 @@ function authority(name){
  if(/\b(EVELYN|TATIANA|VICTOR HUGO)\b|\b(?:CAIO|KAYO)\b.*\bLESSA\b/.test(n))return 'DIA';
  return '';
 }
+function reportedSupervisor(name){
+ const n=clean(name).replace(/[^A-Z]+/g,' ').trim();
+ return /\bVICTOR SILVA\b/.test(n)?'DIA':authority(n);
+}
+function shiftAnswer(value){
+ const n=clean(value).replace(/^(?:SUPERVISOR[A]?|SUPERVISAO|TURNO|HORARIO)\s*[:\-]?\s+/,'').replace(/[.!]+$/,'');
+ if(/^(?:DIA|DIURNO|MANHA|TARDE|NOITE|NOTURNO|MADRUGADA)$/.test(n))return ({DIURNO:'DIA',NOTURNO:'NOITE',MADRUGADA:'NOITE'})[n]||n;
+ const range=n.replace(/\s/g,'').replace(/H00|:00|H/g,'');
+ if(/^0?6(?:AS|A|[-–—])18$/.test(range))return 'DIA';
+ if(/^18(?:AS|A|[-–—])0?6$/.test(range))return 'NOITE';
+ if(/^(?:VICTOR (?:SILVA|HUGO)|(?:CAIO|KAYO) LESSA|EVELYN(?: M[AO]NTOVANI)?|TATIANA(?: FREITAS)?|(?:MARIA DO )?SOCORRO)$/.test(n))return reportedSupervisor(n);
+ return '';
+}
 function supervisorReports(txt,role){
  const blocks=[];let current=null,sender='';
  const flush=()=>{if(current?.lines.length)blocks.push(current);current=null};
@@ -461,7 +474,7 @@ function parseReport(s,b,role,owner){
  const p=t.match(/PLANTAO\s+(IMPAR|PAR)\b/);assert(!p||p[1]===parity,'Confira o plantão informado.');
  const supervisorLines=b.lines.map(clean).filter(l=>/^\W*SUPERVISOR(?:A)?\s*:/.test(l));
  const header=t.match(/TURNO\s+(MANHA|TARDE|NOITE|MADRUGADA|DIURNO|NOTURNO)/)?.[1],normalized=header==='MADRUGADA'||header==='NOTURNO'?'NOITE':header==='DIURNO'?'DIA':header;
- const scope=authority(b.sender)||authority(role.name)||supervisorLines.map(authority).find(Boolean)||normalized||role.turn;
+ const scope=reportedSupervisor(b.sender)||authority(role.name)||supervisorLines.map(reportedSupervisor).find(Boolean)||normalized||role.turn||b.confirmedShift;
  assert(['DIA',...turns].includes(scope),'Não identifiquei o turno. Informe o nome da supervisão ou o horário.');
  const scopeTurns=scope==='DIA'?['MANHA','TARDE']:[scope];
  const assigned=authority(role.name)||role.turn;
@@ -1033,8 +1046,8 @@ function gigRuntime(pool,admin){
   try{
    await c.query('BEGIN')
    let s=(await c.query('SELECT state FROM romeu_gig_v3 WHERE id=1 FOR UPDATE')).rows[0].state
-   for(let k of ['done','pending','seen','admins','sessions','codes','people','archives'])s[k]??={}
-   for(let k of ['pending','seen','sessions','codes'])for(let [id,v] of Object.entries(s[k]))if(v.exp<Date.now())delete s[k][id]
+   for(let k of ['done','shiftRequests','pending','seen','admins','sessions','codes','people','archives'])s[k]??={}
+   for(let k of ['shiftRequests','pending','seen','sessions','codes'])for(let [id,v] of Object.entries(s[k]))if(v.exp<Date.now())delete s[k][id]
    for(let k of ['aliases','issues','notify'])s[k]??={}
    let current=local().slice(0,7)
    if(s.month&&s.month<current){archive(s);s.month=current;s.roll=true;s.rows=s.rows.map(r=>({...r,manual:{},daySchedule:{},exitDay:r.exitDay?1:undefined,start:1,days:Array(31).fill(''),parity:r.parity==='PAR'||r.parity==='IMPAR'?'?':r.parity}))}
@@ -1050,6 +1063,12 @@ function gigRuntime(pool,admin){
    let known=!!role;if(!role)role={name:'WhatsApp • '+from.slice(-4)}
    if(s.seen[mid])return s.seen[mid].sent?'':s.seen[mid].reply
    if(!owner&&Object.keys(s.seen).length>3000)return null;let reply='',pending=s.pending[who]
+   const shift=shiftAnswer(text),waiting=s.shiftRequests[who]
+   if(shift){
+    if(!waiting||!known||waiting.month!==s.month)return null
+    if(stamp&&stamp<waiting.stamp)return ''
+    text=waiting.text;t=clean(text)
+   }
    try{
     if(known&&s.notify[who])s.notify[who].last=now
     if(known&&/^(?:CONTINUAR GIG|REVISAR GIG(?: \d{1,2}\/\d{1,2}(?:\/\d{4})?)?)$/.test(t)){assert(s.month&&!s.roll,'Confira o mês aberto.');reply=guideRestart(s,role,owner,who,from,t,stamp)}else if(guideText(t)&&known&&s.guides?.[who]?.month===s.month&&s.guides[who].tasks.length&&!pending?.change){const g=s.guides[who],group=guideGroup(g,g.tasks[0]);assert(group&&(owner||group.turns.every(turn=>guideScope(role,owner).includes(turn))),'Este turno não está no seu cadastro.');reply=guideAnswer(s,g,t,stamp)}else if(guideText(t)&&!['SIM'].includes(t)&&!pending){return null}else if(query9(t)){reply=owner?answer9(s,t):'Consulta restrita à gestão.'}else if(t.startsWith('RESUMO GIG')||t==='ATIVAR ALERTAS GIG'||t==='PARAR ALERTAS GIG'){
@@ -1105,7 +1124,20 @@ function gigRuntime(pool,admin){
      assert(known,'Envio restrito à gestão e às lideranças cadastradas.');
      const reports=supervisorReports(text,role);
      assert(reports.length,'Envie o informativo com data e efetivo.');
-     const parsed=reports.map(b=>parseReport(s,b,role,owner));
+     if(waiting&&stamp&&stamp<waiting.stamp)return ''
+     delete s.shiftRequests[who]
+     let parsed
+     try{
+      parsed=reports.map(b=>parseReport(s,{...b,confirmedShift:shift},role,owner))
+     }catch(e){
+      if(e.message.startsWith('GIG Não identifiquei o turno')&&reports.length===1&&text.length<=16000){
+       s.shiftRequests[who]={text,month:s.month,stamp,exp:now+1800000}
+       reply=e.message.slice(4)+' Ex.: Victor Silva, 06h às 18h ou 18h às 06h. Responda em até 30 minutos para retomar este informativo.'
+       s.seen[mid]={reply,exp:now+86400000}
+       return reply
+      }
+      throw e
+     }
      // Same date/physical shift: combine summary and roster, even if forwarded independently.
      const groups=new Map();
      for(const p of parsed){const k=p.day+'-'+p.scope;const old=groups.get(k);if(old){old.items.push(...p.items);old.complete||=p.complete;old.hasSummary||=p.hasSummary;old.notes.push(...p.notes)}else groups.set(k,p)}
@@ -1298,7 +1330,7 @@ function gigRuntime(pool,admin){
     })
     for(let p of queue||[])try{await send(p.from,p.body)}catch{await tx(s=>{if(s.notify[p.id])delete s.notify[p.id].date;return true})}
  }
- return {query:query9,guide:txt=>guideText(clean(txt)),tick,message,api,sent:id=>tx(s=>{let v=s.seen[hash(id)];if(v){v.sent=true;delete v.reply}return true})}
+ return {shiftAnswer,query:query9,guide:txt=>guideText(clean(txt)),tick,message,api,sent:id=>tx(s=>{let v=s.seen[hash(id)];if(v){v.sent=true;delete v.reply}return true})}
 }
 return gigRuntime})();
 export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAudio,think=conversationalReply}={}){
@@ -1368,7 +1400,7 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
         if(gig&&m.type==='text'&&m.id&&/^\d{8,16}$/.test(from)&&env.OUTBOUND_ENABLED==='true'&&ready()){
           const body=m.text?.body||'',tag=packageNorm(body).replace(/[*_]/g,'').trim();
           const report=/(?:informativo operacional|efetivo operacional|turno\s+(?:tarde|manha|noite|madrugada|diurno|noturno))/.test(tag)&&/\b(?:faltas?|folgas?|atestados?|efetivo operacional)\b/.test(tag);
-          if(report||gig.query(body)||gig.guide(body)||tag.startsWith('resumo gig ')||/^corrigir .*para (atestado|fj)/.test(tag)||['sim','corrigir','painel gig','resumo gig','ativar alertas gig','parar alertas gig'].includes(tag)){
+          if(report||gig.shiftAnswer(body)||gig.query(body)||gig.guide(body)||tag.startsWith('resumo gig ')||/^corrigir .*para (atestado|fj)/.test(tag)||['sim','corrigir','painel gig','resumo gig','ativar alertas gig','parar alertas gig'].includes(tag)){
             try{
               const answer=await gig.message(from,m.id,body,Number(m.timestamp)||0);
               if(answer!==null||report){
