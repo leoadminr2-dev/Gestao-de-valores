@@ -447,7 +447,26 @@ function shiftAnswer(value){
  if(/^(?:VICTOR (?:SILVA|HUGO)|(?:CAIO|KAYO) LESSA|EVELYN(?: M[AO]NTOVANI)?|TATIANA(?: FREITAS)?|(?:MARIA DO )?SOCORRO)$/.test(n))return reportedSupervisor(n);
  return '';
 }
+function legacyGigReport(value){
+ const t=clean(value);
+ return /\bEFETIVO\s+TOTAL\s+DE\s+COLABORADORES\b/.test(t)&&/\b\d{1,2}\/\d{1,2}\/(?:20\d{2}|\d{2})\b/.test(t)&&/\b(?:FALTAS?|FOLGAS?|ATESTADOS?)\b/.test(t);
+}
 function supervisorReports(txt,role){
+ if(legacyGigReport(txt)){
+  txt=String(txt).split(/\r?\n/).map(raw=>{
+   let l=clean(raw);
+   if(/^(?:RIO\s+)?\d{1,2}\/\d{1,2}\/\d{1,4}$/.test(l)){
+    if(/\/\d{2}$/.test(l))return l.replace(/(\d{1,2}\/\d{1,2}\/)(\d{2})$/,(_,prefix,year)=>prefix+'20'+year);
+    if(/\/\d{4}$/.test(l))return l;
+    return '';
+   }
+   if(/^EFETIVO\s+TOTAL\s+DE\s+COLABORADORES\b/.test(l))return 'INFORMATIVO OPERACIONAL — FORMATO RESUMIDO';
+   if(/^FALTAS?\s+DE\s+HOJE\s*:?$/.test(l))return 'FALTAS:';
+   if(/^FOLGAS?\s*:?$/.test(l))return 'FOLGAS:';
+   if(/^ATESTADOS?\s*:?$/.test(l))return 'ATESTADOS:';
+   return raw;
+  }).join('\n');
+ }
  const blocks=[];let current=null,sender='';
  const flush=()=>{if(current?.lines.length)blocks.push(current);current=null};
  for(let line of String(txt).split(/\r?\n/)){
@@ -490,7 +509,7 @@ function parseReport(s,b,role,owner){
  for(const raw of b.lines){
   const line=clean(raw).replace(/^[^A-Z0-9]+/,'').trim();
   if(!line)continue;
-  if(/^(?:INFORMATIVO OPERACIONAL|NFORMATIVO OPERACIONAL|DATA\b|PLANTAO\b|TURNO\b|\d{1,2}\/\d{1,2}\/\d{4})/.test(line))continue;
+  if(/^(?:INFORMATIVO OPERACIONAL|NFORMATIVO OPERACIONAL|DATA\b|PLANTAO\b|TURNO\b|(?:RIO\s+)?\d{1,2}\/\d{1,2}\/\d{4})/.test(line))continue;
   if(/^EFETIVO OPERACIONAL/.test(line)){roster=true;cat='';lead=false;continue}
   if(/^LIDERANC/.test(line)){cat='';lead=false;continue}
   if(/^ENCARREGADOS?\b/.test(line)){lead=true;cat='';continue}
@@ -514,7 +533,7 @@ function parseReport(s,b,role,owner){
   const got=distinct.filter(x=>x.summary&&(x.code===code||code==='FN'&&x.code==='SUS')).length;
   if(totals[code]!==null&&got!==totals[code])notes.push('Total de '+(code==='FN'?'faltas':code==='FO'?'folgas':'ocorrências')+' divergente');
  }
- const complete=('FN' in totals)&&('FO' in totals)&&!notes.length;
+ const complete=('FN' in totals)&&('FO' in totals)&&!notes.length&&(!t.includes('FORMATO RESUMIDO')||(totals.FN!==null&&totals.FO!==null));
  assert(distinct.length||complete,'Não encontrei nomes ou ocorrências para lançar.');
  return {day,scope,scopeTurns,parity,items:distinct,complete,hasSummary:Object.keys(totals).length>0,notes};
 }
@@ -1441,7 +1460,7 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
         }
         if(gig&&m.type==='text'&&m.id&&/^\d{8,16}$/.test(from)&&env.OUTBOUND_ENABLED==='true'&&ready()){
           const body=m.text?.body||'',tag=packageNorm(body).replace(/[*_]/g,'').trim();
-          const report=/(?:informativo operacional|efetivo operacional|turno\s+(?:tarde|manha|noite|madrugada|diurno|noturno))/.test(tag)&&/\b(?:faltas?|folgas?|atestados?|efetivo operacional)\b/.test(tag);
+          const report=/\befetivo\s+total\s+de\s+colaboradores\b/.test(tag)&&/\b\d{1,2}\/\d{1,2}\/(?:20\d{2}|\d{2})\b/.test(tag)&&/\b(?:faltas?|folgas?|atestados?)\b/.test(tag)||/(?:informativo operacional|efetivo operacional|turno\s+(?:tarde|manha|noite|madrugada|diurno|noturno))/.test(tag)&&/\b(?:faltas?|folgas?|atestados?|efetivo operacional)\b/.test(tag);
           if(report||gig.shiftAnswer(body)||gig.query(body)||gig.guide(body)||tag.startsWith('resumo gig ')||/^corrigir .*para (atestado|fj)/.test(tag)||['sim','corrigir','painel gig','resumo gig','ativar alertas gig','parar alertas gig'].includes(tag)){
             try{
               const answer=await gig.message(from,m.id,body,Number(m.timestamp)||0);
