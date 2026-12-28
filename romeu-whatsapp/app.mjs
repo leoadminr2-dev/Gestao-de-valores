@@ -642,6 +642,18 @@ function autoApply(s,p,by,who,from,now,owner=false){
 const guideValid=new Set(['P','FN','FO','FJ','FE','IN','INSS','SUS','DH','NI','DES','X']);
 const guideLabel={P:'presença',FN:'falta',FO:'folga',FJ:'atestado',FE:'férias',SUS:'suspensão',DH:'declaração de horas',IN:'INSS',NI:'não iniciado',DES:'desligado',X:'situação X'};
 const guideScope=(role,owner)=>owner?turns:(authority(role.name)==='DIA'?['MANHA','TARDE']:authority(role.name)==='NOITE'?['NOITE']:[role.turn]);
+const plainPerson=t=>/^[A-Z][A-Z'-]*(?: [A-Z][A-Z'-]*){1,9}\.?$/.test(t)&&nameWords(t).length>=2;
+function closeGiven(a='',b=''){
+ if(a===b)return true;
+ if(Math.min(a.length,b.length)<4||a[0]!==b[0])return false;
+ if(a.length<b.length)return closeGiven(b,a);
+ for(let i=0;i<a.length;i++)if(a.slice(0,i)+a.slice(i+1)===b.slice(0,i)+b.slice(i+(a.length===b.length?1:0)))return true;
+ return false;
+}
+function similarFullName(input,name){
+ const [first,...rest]=nameWords(input),[given,...family]=nameWords(name);
+ return rest.length>0&&closeGiven(first,given)&&rest.every(w=>family.includes(w));
+}
 const guideText=t=>/^(?:[1-9]\d?|SIM|NAO|NAO SEI|PULAR|CONTINUAR GIG|REVISAR GIG(?: \d{1,2}\/\d{1,2}(?:\/\d{4})?)?|NOME\s*:?\s+.+|HORARIO\s*:?\s+.+|ESCALA\s*:?\s+.+|(?:[0-2]?\d)(?::[0-5]\d|H)\s*(?:AS|A|-|–)\s*(?:[0-2]?\d)(?::[0-5]\d|H))$/.test(t);
 const guideScheduled=r=>['5X2','6X1','6X2'].includes(clean(r.scale))||clean(r.scale)==='12X36'&&['PAR','IMPAR'].includes(r.parity);
 const guideHourShiftConflict=(hours,turn)=>hours==='18:00–06:00'&&turn!=='NOITE'||hours==='06:00–18:00'&&turn==='NOITE';
@@ -809,7 +821,7 @@ function guideFinishTask(s,g,t,code){
  if(t.kind==='identity'&&group.complete&&!g.tasks.some(x=>x.kind==='complete'&&x.day===t.day&&x.scope===t.scope)&&guideFill(s,g,group))guideAddRemaining(s,g,group)
  return true;
 }
-function guideAnswer(s,g,text,stamp){
+function guideAnswer(s,g,text,stamp,bareReply=false){
  if(stamp&&g.stamp&&stamp<g.stamp)return '';
  g.stamp=Math.max(g.stamp||0,stamp||0);
  let t=g.tasks[0];if(!t)return guidePrompt(s,g);
@@ -828,9 +840,10 @@ function guideAnswer(s,g,text,stamp){
    const input=n.replace(/^NOME\s*:?\s+/,'').trim(),group=guideGroup(g,t);
    const found=s.rows.filter(x=>guideActive(x,t.day)&&group.turns.includes(x.turn)&&clean(x.name)===input);
    const inScope=s.rows.filter(x=>guideActive(x,t.day)&&group.turns.includes(x.turn));
-   const matches=found.length?found:inScope.filter(x=>nameWords(input).length>=2&&nameWords(input).every(w=>nameWords(x.name).includes(w)));
+   let matches=found.length?found:inScope.filter(x=>nameWords(input).length>=2&&nameWords(input).every(w=>nameWords(x.name).includes(w)));
+   if(!matches.length)matches=inScope.filter(x=>similarFullName(input,x.name));
    if(!matches.length)return 'Não encontrei esse nome no turno. Confira o nome completo ou envie PULAR.\n\n'+guidePrompt(s,g);
-   t.candidates=matches.map(x=>x.id);t.index=0;if(found.length===1){t.id=found[0].id;t.stage='prepare'}else t.stage='identity';
+   t.candidates=matches.map(x=>x.id);t.index=0;if(found.length===1&&!bareReply){t.id=found[0].id;t.stage='prepare'}else t.stage='identity';
   }else return guidePrompt(s,g);
  }else if(t.stage==='notTeam'){
   if(n==='1'){
@@ -1064,14 +1077,21 @@ function gigRuntime(pool,admin){
    if(s.seen[mid])return s.seen[mid].sent?'':s.seen[mid].reply
    if(!owner&&Object.keys(s.seen).length>3000)return null;let reply='',pending=s.pending[who]
    const shift=shiftAnswer(text),waiting=s.shiftRequests[who]
-   if(shift){
+   const current=s.guides?.[who],task=current?.tasks?.[0]
+   const bare=plainPerson(t)&&!guideText(t)&&!query9(t)&&!['PAINEL GIG','RESUMO GIG','ATIVAR ALERTAS GIG','PARAR ALERTAS GIG'].includes(t)&&!/^CORRIGIR /.test(t)
+   if(bare&&!(shift&&waiting)&&!/(?:EFETIVO OPERACIONAL|INFORMATIVO OPERACIONAL)/.test(t)){
+    if(!known||pending?.change||current?.month!==s.month||!['identity','name'].includes(task?.stage))return null
+    if(!closeGiven(nameWords(t)[0],nameWords(task.name)[0])&&!s.rows.some(x=>similarFullName(t,x.name)))return null
+    t='NOME: '+t.replace(/\.$/,'')
+   }else if(shift&&!waiting&&!guideText(t))return null
+   else if(shift&&waiting){
     if(!waiting||!known||waiting.month!==s.month)return null
     if(stamp&&stamp<waiting.stamp)return ''
     text=waiting.text;t=clean(text)
    }
    try{
     if(known&&s.notify[who])s.notify[who].last=now
-    if(known&&/^(?:CONTINUAR GIG|REVISAR GIG(?: \d{1,2}\/\d{1,2}(?:\/\d{4})?)?)$/.test(t)){assert(s.month&&!s.roll,'Confira o mês aberto.');reply=guideRestart(s,role,owner,who,from,t,stamp)}else if(guideText(t)&&known&&s.guides?.[who]?.month===s.month&&s.guides[who].tasks.length&&!pending?.change){const g=s.guides[who],group=guideGroup(g,g.tasks[0]);assert(group&&(owner||group.turns.every(turn=>guideScope(role,owner).includes(turn))),'Este turno não está no seu cadastro.');reply=guideAnswer(s,g,t,stamp)}else if(guideText(t)&&!['SIM'].includes(t)&&!pending){return null}else if(query9(t)){reply=owner?answer9(s,t):'Consulta restrita à gestão.'}else if(t.startsWith('RESUMO GIG')||t==='ATIVAR ALERTAS GIG'||t==='PARAR ALERTAS GIG'){
+    if(known&&/^(?:CONTINUAR GIG|REVISAR GIG(?: \d{1,2}\/\d{1,2}(?:\/\d{4})?)?)$/.test(t)){assert(s.month&&!s.roll,'Confira o mês aberto.');reply=guideRestart(s,role,owner,who,from,t,stamp)}else if(guideText(t)&&known&&s.guides?.[who]?.month===s.month&&s.guides[who].tasks.length&&!pending?.change){const g=s.guides[who],group=guideGroup(g,g.tasks[0]);assert(group&&(owner||group.turns.every(turn=>guideScope(role,owner).includes(turn))),'Este turno não está no seu cadastro.');reply=guideAnswer(s,g,t,stamp,bare)}else if(guideText(t)&&!['SIM'].includes(t)&&!pending){return null}else if(query9(t)){reply=owner?answer9(s,t):'Consulta restrita à gestão.'}else if(t.startsWith('RESUMO GIG')||t==='ATIVAR ALERTAS GIG'||t==='PARAR ALERTAS GIG'){
      if(!known)return 'Disponível para a gestão e lideranças cadastradas.'
      if(t.startsWith('RESUMO GIG')){
       let m=t.match(/^RESUMO GIG(?: (\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?)?$/)
@@ -1330,7 +1350,7 @@ function gigRuntime(pool,admin){
     })
     for(let p of queue||[])try{await send(p.from,p.body)}catch{await tx(s=>{if(s.notify[p.id])delete s.notify[p.id].date;return true})}
  }
- return {shiftAnswer,query:query9,guide:txt=>guideText(clean(txt)),tick,message,api,sent:id=>tx(s=>{let v=s.seen[hash(id)];if(v){v.sent=true;delete v.reply}return true})}
+ return {shiftAnswer,query:query9,guide:txt=>guideText(clean(txt))||plainPerson(clean(txt)),tick,message,api,sent:id=>tx(s=>{let v=s.seen[hash(id)];if(v){v.sent=true;delete v.reply}return true})}
 }
 return gigRuntime})();
 export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAudio,think=conversationalReply}={}){
