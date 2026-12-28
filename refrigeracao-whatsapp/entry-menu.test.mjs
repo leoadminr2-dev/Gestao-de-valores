@@ -8,8 +8,8 @@ test("neutral greeting at local time without menus or business topic",()=>{
  for(const [receivedAt,greet] of [["2026-12-14T11:00:00Z","Bom dia"],["2026-12-14T16:00:00Z","Boa tarde"],["2026-12-14T23:00:00Z","Boa noite"]]){
   const first=advance(empty,{text:"Olá",receivedAt});
   assert.match(first.reply,new RegExp("^"+greet+"!"));assert.ok(first.reply.includes(OPTIONS));
-  assert.match(first.reply,/Atendimento virtual do Leonardo Moreira/);
-  assert.match(first.reply,/Em que posso ajudar\?\s+Aguarde só um momento, que já vou te responder\.\s+_Atendimento virtual do Leonardo Moreira\._$/);
+  assert.doesNotMatch(first.reply,/Atendimento virtual do Leonardo Moreira|Privacidade:/i);
+  assert.match(first.reply,/Em que posso ajudar\?\s+Aguarde só um momento, que já vou te responder\.$/);
   assert.doesNotMatch(first.reply,/refrigeração|outros assuntos|1️⃣|2️⃣/i);
   assert.equal(outboundBody(first.reply).type,"text");
   const direct=advance(empty,{text:"Preciso instalar um split",receivedAt});assert.equal(direct.stage,"nome");
