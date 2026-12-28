@@ -128,7 +128,7 @@ export function price(text, selected="") {
   if(/instalac/.test(t) || /instalac/.test(s))
     return "A instalação de ar-condicionado começa em R$ 650,00 de mão de obra, sujeita à avaliação da infraestrutura.";
   if(/limpeza|higieniza/.test(t) || /limpeza|higieniza/.test(s))
-    return "A higienização padrão de split ou janela custa R$ 280,00 por aparelho para uma ou duas unidades, ou R$ 250,00 por aparelho quando são três ou mais na mesma residência; condições especiais de acesso exigem avaliação.";
+    return "No fim de semana, a higienização padrão de split ou janela custa R$ 280,00 por aparelho para uma ou duas unidades, ou R$ 250,00 por aparelho quando são três ou mais na mesma residência; condições especiais de acesso exigem avaliação. "+evening;
   if(/geladeira|freezer/.test(t) || /geladeira|freezer/.test(s))
     return "O atendimento de manutenção de geladeira começa em R$ 280,00 e depende do diagnóstico. Freezers e outros casos exigem avaliação.";
   return "Os valores dependem do serviço e das condições do equipamento. Diga se procura instalação, limpeza, manutenção ou contrato para eu orientar melhor.";
@@ -269,7 +269,7 @@ function serviceAnswer(t, service) {
   if (/atendem? (?:em |no |na )|area de atendimento|bairros? que atende/.test(t))
     answers.push("Podemos consultar a disponibilidade para o seu bairro antes de confirmar uma visita.");
   if (/horario de atendimento|atende domingo|atende sabado|tem horario/.test(t))
-    answers.push("Os horários dependem da agenda. Leonardo confirma dia e período antes de qualquer agendamento.");
+    answers.push(weekend+"\n"+evening+"\n"+pending);
   if (service?.startsWith("Instalação") && /materia(is|l)|tubulacao|suporte/.test(t))
     answers.push("Na instalação padrão, o cliente fornece o aparelho e os materiais. Leonardo confere o que será necessário para o seu local antes de fechar o orçamento.");
   if (service?.startsWith("Instalação") && /eletric|220\s*v|tomada|disjuntor/.test(t))
@@ -335,7 +335,7 @@ function quote(data) {
     const cents=count>=3 && data.limpezaMesmoEndereco===true?250:280;
     const unit="R$ "+cents+",00";
     const total=count>1?"\n\nQuantidade: "+count+" aparelhos · Total: R$ "+(count*cents).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2}):"";
-    if (unit) return "❄️ *Higienização profunda de ar-condicionado*\n\n"+cleaningProcedure(detail)+"\n\n━━━━━━━━━━━━━━━━\n\n💰 *Investimento · "+unit+" por aparelho*"+total+"\n\n"+PAYMENT_METHODS;
+    if (unit) return "❄️ *Higienização profunda de ar-condicionado*\n\n"+cleaningProcedure(detail)+"\n\n━━━━━━━━━━━━━━━━\n\n💰 *Fim de semana · "+unit+" por aparelho*"+total+"\n\n"+PAYMENT_METHODS;
   }
   return null;
 }
@@ -487,7 +487,7 @@ function guidedStep(stage,data,raw,t) {
     data.avaliacaoPendente=!estimate;
     delete data.interesseOrcamento;
     const message=estimate
-      ? estimate+"\n\nEsse orçamento atende ao que você procura?"
+      ? estimate+"\n\n"+windows(data)+"\n\nEsse orçamento atende ao que você procura?"
       : "*Orçamento sob avaliação*\nLeonardo vai conferir os detalhes e informar mão de obra, materiais e total. Quer seguir com a solicitação de avaliação?";
     return next("aceite_orcamento",message+"\n\n😊 Se quiser agendar ou tiver alguma dúvida sobre o procedimento, pode me dizer por aqui. O responsável técnico também pode auxiliar.");
   }
@@ -784,14 +784,67 @@ export function openingGreeting(when=new Date()) {
   return greeting+"! 👋 Tudo bem?";
 }
 
+
+const weekend="Sábado das 8h às 17h ou domingo das 8h às 12h, conforme disponibilidade.";
+const evening="Terça ou quinta das 19h30 às 21h, uma vaga por noite, só para higienização simples de um ar-condicionado até 3 km da nossa base em Quintino. Valor noturno de R$ 300,00.";
+const pending="Leonardo precisa conferir o endereço e a agenda antes de confirmar a visita.";
+const hoursQuestion=/horarios? de atendimento|atende[m]? (?:a |no |na |aos |as )?(?:domingo|sabado|noite|terca|quinta)|tem horario|quais os horarios/;
+function visit(d){return /^(limpeza|higieniza|instalacao|manutencao|conserto|visita|reparo)/.test(norm(d.servico))}
+function simpleWash(d){
+  const details=norm([d.relato,d.equipamento].join(" "));
+  return /^(limpeza|higieniza)/.test(norm(d.servico)) && /split|janela|ar[ -]condicionado/.test(details)
+    && !d.acessoAvaliar && !d.avaliacaoPendente && (d.limpezaQuantidade||1)===1 && cleaningQuantity(details)<=1
+    && !/fachada|andaime|rapel|dificil|nao gela|defeito|conserto|instalacao|vazamento|manutencao/.test(details);
+}
+function windows(d){return weekend+(simpleWash(d)?"\n"+evening:"")+"\n"+pending}
+function visitPreference(d,raw){
+  const t=norm(raw);
+  if(!visit(d))return null;
+  if(/\b(segunda|quarta|sexta)\b/.test(t))return false;
+  if(/\b(terca|quinta|noite|noturno)\b/.test(t)){
+    if(!simpleWash(d)||!/^(terca|quinta)(-feira)?( (a noite|noite|(?:as )?19[h:]30))?[.! ]*$/.test(t))return false;
+    return (t.startsWith("terca")?"Terça":"Quinta")+" 19h30 · R$ 300,00 · verificar até 3 km, 1 aparelho e vaga";
+  }
+  if(/^(sabado|domingo)( de manha| a tarde)?[.! ]*$/.test(t)){
+    if(t.includes("domingo")&&t.includes("tarde"))return false;
+    return raw;
+  }
+  if(/^(a combinar|sem preferencia|fim de semana)[.! ]*$/.test(t))return "Fim de semana a combinar";
+  return false;
+}
+
 export function advance(session,incoming) {
   let result;
   const t=norm(incoming?.text);
   const stage=session?.stage||"menu";
+  const activeBot=(session?.mode||"bot")==="bot"&&!session?.data?.handoffPending;
+  const prev=session?.data||{};
+  if(activeBot && hoursQuestion.test(t) && !/choque|fumaca|fogo|queimado|gas|humano|atendente|cancelar/.test(t) && !/preco|valor|quanto|orcamento/.test(t)){
+    result={stage,mode:"bot",data:{...prev},reply:(visit(prev)?windows(prev):weekend+"\n"+evening+"\n"+pending)+"\n"+(prev.servico?"Qual período você prefere?":"Qual serviço e bairro você tem em mente?")};
+  }else if(activeBot && visit(prev) && ["preferencia","ajustar_preferencia","aceite_orcamento","revisao_guiada","confirmar"].includes(stage)
+    && (timing.test(t)||/^(?:as )?\d{1,2}[h:]|^(?:fim de semana|noturno)/.test(t))
+    && !/cancelar|humano|atendente|choque|fumaca|fogo|queimado|gas/.test(t)){
+    const pref=visitPreference(prev,incoming.text);
+    const data={...prev};
+    if(!pref){
+      data.horarioRecusado=[data.horarioRecusado,String(incoming.text)].filter(Boolean).join(" · ").slice(-100);
+      delete data.preferencia;
+      if(simpleWash(data))data.orcamento=quote(data);
+      result={stage,mode:"bot",data,reply:"Não reservei esse período ("+data.horarioRecusado+").\n"+windows(data)+"\nResponda com o dia da semana ou A COMBINAR."};
+    }else {
+      delete data.horarioRecusado;
+      data.preferencia=pref;
+      if(simpleWash(data))data.orcamento=pref.includes("300,00")?"Higienização noturna · 1 aparelho · R$ 300,00 · sujeita a validação de distância e vaga":quote(data);
+      if(stage==="aceite_orcamento")result={stage,mode:"bot",data,reply:"Preferência · "+pref+"\n"+pending+"\nQuer seguir? Responda SIM ou NÃO."};
+      else if(stage==="preferencia"||stage==="confirmar")result={stage:"confirmar",mode:"bot",data,reply:review(data)};
+      else result={stage:"revisao_guiada",mode:"bot",data,reply:guidedReview(data)};
+    }
+  }
   const explicitTopic=/\b(?:refrigeracao|ar[ -]?condicionado|ar de janela|split|geladeiras?|freezers?|lavadoras?|maquinas? de lavar|lava e seca|cervejeiras?|frigobar(?:es)?|bebedouros?|adegas?|camara fria|expositor(?:es)?|balcao refrigerado|condensadora|evaporadora|compressor(?:es)?|ventilador(?:es)?(?: de teto)?|btus?|higienizacao|nao gela|nao esta gelando|nao refrigera|nao centrifuga|carga de gas)\b/.test(t)||(/\bmaquina\b/.test(t)&&Boolean(marketIntent(t)));
   const legacyChoice=incoming?.type==="interactive"||incoming?.type==="button";
   const awaiting=session?.data?.awaitingTopic===true;
   const greetingOnly=/^(?:(?:oi|ola|bom dia|boa tarde|boa noite)(?: leonardo)?(?: tudo bem)?|tudo bem)[!,.? ]*$/.test(t);
+  if(!result){
   if((session?.mode||"bot")==="bot"&&!session?.data?.handoffPending&&awaiting&&stage==="assunto"&&greetingOnly&&session?.data?.saudacaoEnviada===true){
     return {stage,mode:"bot",data:{...session.data},reply:null};
   }else if((session?.mode||"bot")==="bot"&&!session?.data?.handoffPending&&["menu","assunto","tecnico_nome"].includes(stage)&&(!incoming?.type||incoming.type==="text")&&greetingOnly){
@@ -807,6 +860,18 @@ export function advance(session,incoming) {
     result={stage:"assunto",mode:"bot",data:{...(session?.data||{}),awaitingTopic:true},reply:OPTIONS};
   }else{
     result=advanceCore(stage==="tecnico_nome"?{...session,stage:"menu"}:session,incoming);
+  }
+  }
+  if(result?.stage==="aceite_orcamento" && stage!=="aceite_orcamento" && visit(result.data||{}) && result.data.preferencia){
+    const pref=visitPreference(result.data,result.data.preferencia);
+    if(!pref)delete result.data.preferencia;
+    else {
+      result.data.preferencia=pref;
+      if(pref.includes("300,00"))result.data.orcamento="Higienização noturna · 1 aparelho · R$ 300,00 · sujeita a validação de distância e vaga";
+    }
+  }
+  if(result?.reply && visit(result.data||{}) && ["preferencia","ajustar_preferencia","revisao_guiada","confirmar"].includes(result.stage) && !result.reply.includes(weekend)){
+    result.reply+="\n\n"+windows(result.data)+"\nPara indicar uma preferência, escreva o dia da semana.";
   }
   // Reject invalid reviews and confirmations before an order can leave the pure state machine.
   if(result?.order || ["revisao_guiada","confirmar"].includes(result?.stage)){
