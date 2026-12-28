@@ -46,7 +46,8 @@ test("matriz ampla: identificar o serviço correto sem presumir tipo de aparelho
   for(const [text,expected] of classification){
     const r=request(text);
     assert.equal(r.data.servico,expected,text+" -> "+r.stage);
-    assert.match(r.reply,/Atendimento virtual do Leonardo Moreira/i,text);
+    assert.match(r.reply,/^(Bom dia|Boa tarde|Boa noite)!/,text);
+    assert.doesNotMatch(r.reply,/Atendimento virtual do Leonardo Moreira|Privacidade:/i,text);
     assert.doesNotMatch(r.reply,/solicitação recebida!|visita agendada/i,text);
   }
 });
@@ -225,3 +226,10 @@ test("resposta livre e menu não criam ordem de serviço",()=>{
   const c=send(b,"Cancelar");
   assert.equal(c.order,undefined);
 });
+
+for(const [servico,limpezaQuantidade,day,valid] of [["Limpeza",1,"terça",true],["Limpeza",1,"quinta",true],["Limpeza",2,"quinta",false],["Manutenção",1,"terça",false],["Instalação",1,"quinta",false],["Limpeza",1,"terça 20h",false],["Limpeza",1,"sexta",false],["Instalação",1,"domingo à tarde",false],["Instalação",1,"sábado",true],["Manutenção",1,"domingo",true]]){
+test([servico,limpezaQuantidade,day].join(" "),()=>{
+const r=advance({stage:"aceite_orcamento",mode:"bot",data:{servico,limpezaQuantidade,equipamento:"split"}},{text:day});
+assert.equal(!!r.data.preferencia,valid);assert.ok(!r.order);
+if(valid&&servico==="Limpeza")assert.match(r.data.orcamento,/300,00/);
+})}
