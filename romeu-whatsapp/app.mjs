@@ -771,16 +771,37 @@ function guideStage(s,g,t){
   guideNext(s,g,t,row);
  }
 }
+function inReview(g,t){
+ return !g.reviewKeys||g.reviewKeys.includes(t.day+'|'+t.scope);
+}
+function reconciledIdentity(s,g,t){
+ if(t.kind!=='identity'||t.id||!t.name||!['name','identity'].includes(t.stage))return false;
+ const group=guideGroup(g,t);
+ if(!group)return false;
+ const ids=new Set(Object.entries(s.aliases||{}).filter(([k])=>k.endsWith('|'+clean(t.name))).map(([,id])=>String(id)));
+ if(ids.size!==1)return false;
+ const row=s.rows.find(r=>ids.has(String(r.id)));
+ if(!guideActive(row,t.day)||!group.turns.includes(row.turn))return false;
+ const entry=coverage9(s,t.day).list.find(x=>x.id===row.id);
+ return !!entry&&!entry.why&&entry.code===t.code;
+}
 function guidePrompt(s,g){
+ const initial=g.tasks.length+g.deferred.length;
+ const keep=t=>!reconciledIdentity(s,g,t);
+ g.tasks=g.tasks.filter(keep);g.deferred=g.deferred.filter(keep);
+ if(initial>g.tasks.length+g.deferred.length){g.resolved+=initial-g.tasks.length-g.deferred.length;guideIssueSync(s,g)}
+ g.tasks.sort((a,b)=>Number(inReview(g,b))-Number(inReview(g,a)));
+ g.promptKey=null;
  g.tasks=g.tasks.filter(t=>!placeholderName(t.name||''));g.deferred=g.deferred.filter(t=>!placeholderName(t.name||''));
  while(g.tasks.length){
   const t=g.tasks[0],group=guideGroup(g,t);
+  if(!inReview(g,t)){guideIssueSync(s,g);return g.deferred.some(x=>inReview(g,x))? "Há itens adiados. Envie CONTINUAR GIG para retomar a fila.":"Sem outras perguntas para este informativo. Para conferir outros turnos, envie CONTINUAR GIG."}
   if(!group||s.closed?.[t.day]){g.tasks.shift();continue}
   guideStage(s,g,t);
   if(g.tasks[0]!==t)continue;
   if(t.stage==='name'&&!t.suggested&&!(t.candidates?.length)){t.suggested=true;const found=suggestedNames(s.rows.filter(r=>guideActive(r,t.day)&&group.turns.includes(r.turn)),t.name);if(found.length){t.candidates=found.map(r=>r.id);t.index=0;t.stage='identity'}}
   if(t.stage==='done'){g.tasks.shift();continue}
-  let r=s.rows.find(x=>x.id===t.id),name=r?.name||t.name||'Colaborador',day=t.day+'/'+s.month.slice(5),head='📋 '+day+' • '+(t.scope==='DIA'?'Diurno':t.scope==='NOITE'?'Noturno':t.scope)+'\nPendência '+(g.tasks.length+g.deferred.length)+' restante(s)\n\n',q='';
+  let r=s.rows.find(x=>x.id===t.id),name=r?.name||t.name||'Colaborador',day=t.day+'/'+s.month.slice(5),head='📋 '+day+' • '+(t.scope==='DIA'?'Diurno':t.scope==='NOITE'?'Noturno':t.scope)+'\nPendências neste turno: '+[...g.tasks,...g.deferred].filter(x=>x.day===t.day&&x.scope===t.scope).length+'\n\n',q='';
   if(t.stage==='identity'){
    const c=s.rows.find(x=>x.id===t.candidates[t.index||0]);
    if(!c||!guideActive(c,t.day)){t.stage='name';continue}
@@ -800,7 +821,7 @@ function guidePrompt(s,g){
   else if(t.stage==='protected')q=name+'\nExiste um apontamento protegido. Confirma que a situação já registrada deve ser mantida?\n1 - Sim\n2 - Não (encaminhar à gestão)';
   else if(t.stage==='otherStatus')q=name+'\nQual é a outra situação?\n1 - Férias\n2 - INSS\n3 - Suspensão\n4 - Declaração de horas\n5 - Não iniciado\n6 - Desligado\nPULAR - Não sei';
   else q=name+'\nQual a situação em '+day+'?\n1 - Presença\n2 - Folga\n3 - Falta\n4 - Atestado\n5 - Outra situação\nPULAR - Não sei';
-  guideIssueSync(s,g);return head+q;
+  guideIssueSync(s,g);g.promptKey=t.key;return head+q;
  }
  guideIssueSync(s,g);
  return g.deferred.length?'⚠️ '+g.deferred.length+' pendência(s) ainda aguardam informação. Quando souber, envie CONTINUAR GIG. Nenhum registro foi inventado.':'✅ Todas as pendências desta conferência foram respondidas. Consulte o painel para conferir os demais turnos do dia.';
@@ -824,7 +845,7 @@ function guideFinishTask(s,g,t,code){
 function guideAnswer(s,g,text,stamp,bareReply=false){
  if(stamp&&g.stamp&&stamp<g.stamp)return '';
  g.stamp=Math.max(g.stamp||0,stamp||0);
- let t=g.tasks[0];if(!t)return guidePrompt(s,g);
+ let t=g.tasks[0];if(!t||!inReview(g,t)||('promptKey' in g&&g.promptKey!==t.key)||reconciledIdentity(s,g,t))return guidePrompt(s,g);
  if(s.closed?.[t.day]){g.tasks.shift();guideIssueSync(s,g);return guidePrompt(s,g)}
  const n=text==='SIM'?'1':text==='NAO'?'2':text.trim(),r=s.rows.find(x=>x.id===t.id);
  if(t.stage==='identity'&&/^NOME\s*:?\s+/.test(n))t.stage='name';
@@ -914,7 +935,8 @@ function guideRestart(s,role,owner,who,from,text,stamp){
   const scope=owner?'GERAL':scopes.length>1?'DIA':scopes[0];let group=g.groups[day+'|'+scope]={day,scope,turns:scopes,owner,actor:who,complete:false};
   if(coverage9(s,day).list.some(v=>v.why&&scopes.includes(v.turn)))guideAdd(g,{kind:'complete',day,scope});
   else if(![...g.tasks,...g.deferred].some(x=>x.day===day))return '✅ Efetivo conferido. Nenhuma divergência em aberto neste dia e turno.';
- }else if(g.deferred.length){g.tasks.push(...g.deferred.splice(0))}
+  g.reviewKeys=Object.keys(g.groups).filter(k=>k.startsWith(day+'|'));
+ }else{delete g.reviewKeys;if(g.deferred.length)g.tasks.push(...g.deferred.splice(0))}
  if(!g.tasks.length)return 'Não há conferência ativa. Envie REVISAR GIG DD/MM ou encaminhe o efetivo.';
  g.stamp=Math.max(g.stamp||0,stamp||0);guideIssueSync(s,g);return guidePrompt(s,g);
 }
@@ -1163,7 +1185,7 @@ function gigRuntime(pool,admin){
      for(const p of parsed){const k=p.day+'-'+p.scope;const old=groups.get(k);if(old){old.items.push(...p.items);old.complete||=p.complete;old.hasSummary||=p.hasSummary;old.notes.push(...p.notes)}else groups.set(k,p)}
      const results=[...groups.values()].map(p=>{const previous=s.guides?.[who]?.groups?.[p.day+'|'+p.scope];if(!p.hasSummary&&!p.notes.length&&previous?.complete)p.complete=true;const result=autoApply(s,p,role.name,who,from,now,owner);guideBegin(s,p,result,role,owner,who,from,stamp);return result});
      reply=results.map(r=>'📋 '+r.day+'/'+s.month.slice(5)+' • '+(r.scope==='DIA'?'06h–18h':r.scope==='NOITE'?'Noturno':r.scope)+'\nPresenças: '+r.counts.P+' | Folgas: '+r.counts.FO+' | Faltas: '+r.counts.FN+'\nRegistros seguros lançados.').join('\n\n');
-     const g=s.guides?.[who];if(g)reply+='\n\n'+guidePrompt(s,g);
+     const g=s.guides?.[who];if(g){g.reviewKeys=results.map(r=>r.day+'|'+r.scope);reply+='\n\n'+guidePrompt(s,g);}
     }
    }catch(e){if(!e.message.startsWith('GIG '))throw e;reply=e.message.slice(4);if(s.month&&!/já foi|restrito/.test(reply)&&Object.keys(s.issues).length<200)s.issues[mid]={text:reply.slice(0,200),time:now,month:s.month,from};if(!owner&&/fora da lista/.test(reply))reply='Há divergências com os registros existentes. Confira a relação com a gestão.'}
    if(known&&reply&&s.guides?.[who]?.month===s.month)s.guides[who].lastReply={text:reply.slice(0,4000),time:now};
