@@ -500,11 +500,12 @@ function parseReport(s,b,role,owner){
  assert(owner||assigned&&(assigned==='DIA'?scopeTurns.every(x=>x!=='NOITE'):scopeTurns.includes(assigned)),'Este turno não está no seu cadastro.');
  let cat='',roster=false,lead=false,totals={},items=[],notes=[];
  function add(code,val,summary=false){
-  const info=clean(val),hours=reportedHours(info),scale=info.match(/\b(12\s*[X×]\s*36|5\s*[X×]\s*2|6\s*[X×]\s*[12])\b/)?.[1]?.replace(/[\s×]/g,x=>x==='×'?'X':'')||'';
+  const sourceCode=code;let info=clean(val); const medical=code==='FN'||code==='FJ'?info.match(/(?:\s+|\s*[-–:]\s*|\s*\(\s*)(?:ATM|ATESTADO(?: MEDICO)?)\s*\)?[.,;:]*$/):null;if(medical){code='FJ';info=info.slice(0,medical.index).trim()}
+   const hours=reportedHours(info),scale=info.match(/\b(12\s*[X×]\s*36|5\s*[X×]\s*2|6\s*[X×]\s*[12])\b/)?.[1]?.replace(/[\s×]/g,x=>x==='×'?'X':'')||'';
   let value=personName(info.replace(/^[^A-Z]+/,'')).replace(/\([^)]*\)/g,' ').replace(/\s+(?:ESCALA\s*:?)?\s*(?:12\s*[X×]\s*36|5\s*[X×]\s*2|6\s*[X×]\s*[12])\s*$/,'').replace(/\s*[-–]\s*\d.*$/,'').replace(/\s+\d{1,2}(?::\d{2})?\s*H(?:S|ORAS?)?.*$/,'').replace(/[.,;:]+$/,'').replace(/\s+/g,' ').trim();
   if(!value||placeholderName(value)||/^(?:NENHUM[A]?|ZERO|SEM FALTAS|SEM FOLGAS|RF\b|APOIO DA SUPERVISAO|LIDERANCAS?\b)/.test(value)||!/[A-Z]/.test(value))return;
   if(code==='FN'&&/\s+SUSPENSAO$/.test(value)){code='SUS';value=value.replace(/\s+SUSPENSAO$/,'')}
-  for(const name of value.split(/\s+E\s+(?=[A-Z])|[;•]/).map(personName).filter(x=>x&&!placeholderName(x)))items.push({code,name,summary,hours,scale});
+  for(const name of value.split(/\s+E\s+(?=[A-Z])|[;•]/).map(personName).filter(x=>x&&!placeholderName(x)))items.push({code,name,summary,hours,scale,sourceCode});
  }
  for(const raw of b.lines){
   const line=clean(raw).replace(/^[^A-Z0-9]+/,'').trim();
@@ -530,7 +531,7 @@ function parseReport(s,b,role,owner){
  }
  const distinct=items.filter((x,i)=>items.findIndex(y=>x.code===y.code&&x.name===y.name&&x.summary===y.summary)===i);
  for(const code of Object.keys(totals)){
-  const got=distinct.filter(x=>x.summary&&(x.code===code||code==='FN'&&x.code==='SUS')).length;
+  const got=distinct.filter(x=>x.summary&&(x.code===code&&x.sourceCode===code||code==='FN'&&x.sourceCode==='FN'&&['SUS','FJ'].includes(x.code))).length;
   if(totals[code]!==null&&got!==totals[code])notes.push('Total de '+(code==='FN'?'faltas':code==='FO'?'folgas':'ocorrências')+' divergente');
  }
  const complete=('FN' in totals)&&('FO' in totals)&&!notes.length&&(!t.includes('FORMATO RESUMIDO')||(totals.FN!==null&&totals.FO!==null));
@@ -594,14 +595,15 @@ function autoApply(s,p,by,who,from,now,owner=false){
    const same=rows.filter(x=>clean(x.name)===full);
    if(nameWords(full).length>=2&&same.length===1)r=same[0];
   }
-  if(!r){note(item.name,candidates.length?'confirmar qual colaborador':'não identificado no turno');follow.push({kind:'identity',name:item.name,code:item.code,reportHours:item.hours,reportScale:item.scale,candidates:candidates.map(c=>c.id)});if(item.code!=='P')needsComplete=true;for(const c of candidates){if(item.code==='P'&&planned.has(c.id)&&planned.get(c.id)!=='P')continue;blocked.add(c.id);review[c.id]='Confirmar '+item.name}continue}
+  if(!r&&['FN','FJ'].includes(item.code)){const words=nameWords(personName(item.name)),same=active.filter(x=>words.length>=2&&words.every(w=>nameWords(x.name).includes(w)));if(same.length===1&&!p.scopeTurns.includes(same[0].turn)&&status(same[0]).code===item.code)continue;}
+   if(!r){note(item.name,candidates.length?'confirmar qual colaborador':'não identificado no turno');follow.push({kind:'identity',name:item.name,code:item.code,reportHours:item.hours,reportScale:item.scale,candidates:candidates.map(c=>c.id)});if(item.code!=='P')needsComplete=true;for(const c of candidates){if(item.code==='P'&&planned.has(c.id)&&planned.get(c.id)!=='P')continue;blocked.add(c.id);review[c.id]='Confirmar '+item.name}continue}
   if(blocked.has(r.id)&&item.code==='P')continue;
   const old=planned.get(r.id);
   if(old&&old!==item.code){
    if(item.code==='P')continue;
    blocked.add(r.id);planned.delete(r.id);review[r.id]='Ocorrências divergentes';note(r.name,'ocorrências divergentes');follow.push({kind:'person',id:r.id,name:r.name,stage:'status'});continue;
   }
-  explicit.add(r.id);planned.set(r.id,item.code);const detail=details.get(r.id)||{};details.set(r.id,{hours:item.hours||detail.hours||'',scale:item.scale||detail.scale||''});
+  explicit.add(r.id);planned.set(r.id,item.code);const detail=details.get(r.id)||{};details.set(r.id,{hours:item.hours||detail.hours||'',scale:item.scale||detail.scale||'',identitySafe:nameWords(personName(item.name)).length>=2||detail.identitySafe===true});
  }
  const changed={},maps={};
  for(const turn of p.scopeTurns){const k=keyOf(day,turn);maps[turn]={...(s.done[k]?.map||{})}}
@@ -636,7 +638,7 @@ function autoApply(s,p,by,who,from,now,owner=false){
     reportedOutside[r.id]='P';continue;
    }
   }
-  if(named&&next!=='P'&&(!guideScheduled(r)||r.missing||hoursConflict||scaleConflict||parityConflict)){review[r.id]=scaleConflict?'Escala divergente':parityConflict?'Presença em outro plantão':hoursConflict?'Horário divergente':'Escala ou turno a confirmar';follow.push({kind:'identity',id:r.id,name:r.name,code:next,reportHours:detail.hours,reportScale:detail.scale,candidates:[r.id],stage:'prepare'});continue}
+  if(named&&next!=='P'&&!(['FN','FJ'].includes(next)&&p.scopeTurns.includes(r.turn)&&detail.identitySafe===true)&&(!guideScheduled(r)||r.missing||hoursConflict||scaleConflict||parityConflict)){review[r.id]=scaleConflict?'Escala divergente':parityConflict?'Presença em outro plantão':hoursConflict?'Horário divergente':'Escala ou turno a confirmar';follow.push({kind:'identity',id:r.id,name:r.name,code:next,reportHours:detail.hours,reportScale:detail.scale,candidates:[r.id],stage:'prepare'});continue}
   if(named&&detail.hours){r.daySchedule??={};r.daySchedule[day]={...(r.daySchedule[day]||{}),scale:r.scale,parity:r.parity,hours:detail.hours,turn:r.turn,by,time:now};}
   if(named&&next!=='P')delete review[r.id];
   // Use the actual roster's turn, not the forwarded message's label.
