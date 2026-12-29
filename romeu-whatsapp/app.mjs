@@ -434,6 +434,21 @@ function authority(name){
  if(/\b(EVELYN|TATIANA|VICTOR HUGO)\b|\b(?:CAIO|KAYO)\b.*\bLESSA\b/.test(n))return 'DIA';
  return '';
 }
+// The operational report has two 12-hour windows; roster columns remain separate.
+function roleAuthority(role){
+ const known=authority(role?.name);
+ if(known)return known;
+ const n=clean(role?.name);
+ if(role?.turn==='NOITE')return 'NOITE';
+ if(['MANHA','TARDE'].includes(role?.turn)&&/^(?:SUP\b|SUPERVISOR(?:A)?\b)/.test(n))return 'DIA';
+ return '';
+}
+function operationalScope(role){
+ return roleAuthority(role)||(role?.turn==='NOITE'?'NOITE':['MANHA','TARDE'].includes(role?.turn)?'DIA':'');
+}
+function physicalTurns(scope){return scope==='DIA'?['MANHA','TARDE']:scope==='NOITE'?['NOITE']:[]}
+function shiftLabel(scope){return scope==='DIA'?'Diurno • 06h–18h':'Noturno • 18h–06h'}
+function shiftOnDuty(scope,hour){return scope==='DIA'?hour>=6&&hour<18:scope==='NOITE'?hour>=18||hour<6:false}
 function reportedSupervisor(name){
  const n=clean(name).replace(/[^A-Z]+/g,' ').trim();
  return /\bVICTOR SILVA\b/.test(n)?'DIA':authority(n);
@@ -493,10 +508,10 @@ function parseReport(s,b,role,owner){
  const p=t.match(/PLANTAO\s+(IMPAR|PAR)\b/);assert(!p||p[1]===parity,'Confira o plantão informado.');
  const supervisorLines=b.lines.map(clean).filter(l=>/^\W*SUPERVISOR(?:A)?\s*:/.test(l));
  const header=t.match(/TURNO\s+(MANHA|TARDE|NOITE|MADRUGADA|DIURNO|NOTURNO)/)?.[1],normalized=header==='MADRUGADA'||header==='NOTURNO'?'NOITE':header==='DIURNO'?'DIA':header;
- const scope=reportedSupervisor(b.sender)||authority(role.name)||supervisorLines.map(reportedSupervisor).find(Boolean)||normalized||role.turn||b.confirmedShift;
+ const scope=reportedSupervisor(b.sender)||roleAuthority(role)||supervisorLines.map(reportedSupervisor).find(Boolean)||normalized||role.turn||b.confirmedShift;
  assert(['DIA',...turns].includes(scope),'Não identifiquei o turno. Informe o nome da supervisão ou o horário.');
  const scopeTurns=scope==='DIA'?['MANHA','TARDE']:[scope];
- const assigned=authority(role.name)||role.turn;
+ const assigned=roleAuthority(role)||role.turn;
  assert(owner||assigned&&(assigned==='DIA'?scopeTurns.every(x=>x!=='NOITE'):scopeTurns.includes(assigned)),'Este turno não está no seu cadastro.');
  let cat='',roster=false,lead=false,totals={},items=[],notes=[];
  function add(code,val,summary=false){
@@ -669,7 +684,7 @@ function autoApply(s,p,by,who,from,now,owner=false){
 
 const guideValid=new Set(['P','FN','FO','FJ','FE','IN','INSS','SUS','DH','NI','DES','X']);
 const guideLabel={P:'presença',FN:'falta',FO:'folga',FJ:'atestado',FE:'férias',SUS:'suspensão',DH:'declaração de horas',IN:'INSS',NI:'não iniciado',DES:'desligado',X:'situação X'};
-const guideScope=(role,owner)=>owner?turns:(authority(role.name)==='DIA'?['MANHA','TARDE']:authority(role.name)==='NOITE'?['NOITE']:[role.turn]);
+const guideScope=(role,owner)=>owner?turns:(roleAuthority(role)==='DIA'?['MANHA','TARDE']:roleAuthority(role)==='NOITE'?['NOITE']:[role.turn]);
 const plainPerson=t=>/^[A-Z][A-Z'-]*(?: [A-Z][A-Z'-]*){1,9}\.?$/.test(t)&&nameWords(t).length>=2;
 function closeGiven(a='',b=''){
  if(a===b)return true;
@@ -1175,7 +1190,13 @@ function answer9(s,text){
  return d?'Mês até hoje • '+(100*n/d).toFixed(1).replace('.',',')+'% de ausências entre os registros P, FN e FJ. '+n+' ausências em '+d+' registros.':'Sem base para cálculo.'
  }
  if(t.includes('FALTAS'))return 'Faltas hoje: '+(a.totals.FN||0)+' • Pendentes: '+a.left
- if(t.includes('SUPERVISORES'))return turns.map(turn=>{let k=day+'-'+turn,staff=Object.values(s.people).filter(p=>p.turn===turn).map(p=>p.name);return turn+' • '+(s.done[k]&&!(a.groups[turn]?.left)&&!Object.values(s.guides||{}).some(g=>g.month===s.month&&[...g.tasks,...g.deferred].some(t=>t.day===day&&guideGroup(g,t)?.turns.includes(turn)))?'Confirmado':s.done[k]||Object.values(s.pending).some(x=>x.key===k)||Object.values(s.issues).some(x=>x.month===s.month&&x.proposal?.key===k)?'Recebido, em revisão':'Sem envio confirmado')+' • Lideranças vinculadas: '+(staff.join(', ')||'sem cadastro')}).join('\n')
+ if(t.includes('SUPERVISORES'))return ['DIA','NOITE'].map(scope=>{
+  const ts=physicalTurns(scope),staff=Object.values(s.people).filter(p=>operationalScope(p)===scope).map(p=>p.name);
+  const received=ts.some(turn=>s.done[day+'-'+turn]||Object.values(s.pending).some(x=>x.key===day+'-'+turn)||Object.values(s.issues).some(x=>x.month===s.month&&x.proposal?.key===day+'-'+turn));
+  const questions=Object.values(s.guides||{}).some(g=>g.month===s.month&&[...g.tasks,...g.deferred].some(t=>t.day===day&&guideGroup(g,t)?.turns.some(turn=>ts.includes(turn))));
+  const complete=ts.every(turn=>s.done[day+'-'+turn]&&!a.groups[turn]?.left)&&!questions;
+  return shiftLabel(scope)+' • '+(complete?'Confirmado':received?'Recebido, em revisão':'Sem envio confirmado')+' • Lideranças vinculadas: '+(staff.join(', ')||'sem cadastro')
+ }).join('\n')
  return 'Pendentes hoje: '+a.left+'\n'+a.list.filter(x=>x.why).slice(0,35).map(x=>x.name+' • '+x.turn).join('\n')+(a.left>35?'\nLista completa no painel.':'')
 }
 function daily(s,day){
@@ -1201,7 +1222,7 @@ function guideReminder(s,who,g,admin,now,hour){
  const role=s.people[who];
  if(!role||admin(g.from)||s.panelPeople?.[who]?.role==='VISITANTE')return null;
  const scopes=guideScope(role,false);
- if(!scopes.includes('NOITE')&&(hour<6||hour>=22))return null;
+ if(!shiftOnDuty(operationalScope(role),hour))return null;
  const age=now-Number(g.stamp)*1000;
  if(!Number.isFinite(age)||age<30*60000||age>=23*3600000)return null;
  if(g.reminder?.at&&now-g.reminder.at<60*60000)return null;
@@ -1581,9 +1602,9 @@ function gigRuntime(pool,admin){
      if(hour<10)return out.length?out:null
      for(let [id,p] of Object.entries(s.notify)){
       if(Date.now()-p.last>23*3600000||(!p.owner&&!s.people[id])||(p.owner&&!admin(p.from)))continue
-      let turn=s.people[id]?.turn,deadline=p.owner?22:({MANHA:10,TARDE:17,NOITE:22})[turn]
-      if(out.some(q=>q.id===id)||hour<deadline||p.date===day||(!p.owner&&s.closed?.[+day.slice(-2)])||(!p.owner&&s.done[+day.slice(-2)+'-'+turn]))continue
-      p.date=day;out.push({id,from:p.from,body:p.owner?daily(s,+day.slice(-2)):'Galeão • Informativo do turno '+turn+' pendente. Encaminhe a mensagem e confirme com SIM.'})
+      const scope=operationalScope(s.people[id]),deadline=p.owner?22:scope==='DIA'?10:22,ts=physicalTurns(scope);
+      if(out.some(q=>q.id===id)||hour<deadline||p.date===day||(!p.owner&&(!scope||!shiftOnDuty(scope,hour)||s.closed?.[+day.slice(-2)]||ts.every(turn=>s.done[+day.slice(-2)+'-'+turn]))))continue
+      p.date=day;out.push({id,from:p.from,body:p.owner?daily(s,+day.slice(-2)):'Galeão • Informativo '+shiftLabel(scope)+' pendente ou incompleto. Encaminhe o efetivo do período.'})
      }
      return out.length?out:null
     })
