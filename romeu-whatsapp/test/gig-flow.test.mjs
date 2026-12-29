@@ -1,0 +1,88 @@
+import fs from 'node:fs';
+import vm from 'node:vm';
+import crypto from 'node:crypto';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+const s=fs.readFileSync(new URL('../app.mjs',import.meta.url),'utf8');
+const block=s.slice(s.indexOf('const nameWords='),s.indexOf('function plan(s,txt'));
+const cov=s.slice(s.indexOf('function coverage9('),s.indexOf('function dayCoverage('));
+const env={crypto,Date,structuredClone,console};
+const prefix=`
+const clean=v=>String(v??'').normalize('NFD').replace(/[\\u0300-\\u036f*_\\u2060-\\u206f]/g,'').trim().toUpperCase().replace(/[ \\t]+/g,' ');
+const hash=v=>crypto.createHash('sha256').update(v).digest('hex');
+const turns=['MANHA','TARDE','NOITE'];
+const keyOf=(d,t)=>d+'-'+t;
+const count=(map,c)=>Object.values(map).filter(v=>v===c).length;
+const personName=v=>String(v).trim();
+const placeholderName=v=>!String(v||'').trim()||String(v).trim()==='00';
+const reportedHours=v=>String(v).trim();
+const authority=()=>null;
+`;
+vm.createContext(env);
+vm.runInContext(prefix+block+cov+`globalThis.api={guidePrompt,guideAnswer,guideFill,guidePriorProtected,reconciledIdentity,guideBatchItem,guideText,autoApply,autoMatch,coverage9};`,env);
+const {api}=env;
+function row(id,name,turn='MANHA',scale='12X36',parity='PAR'){return {id,name,turn,scale,parity,days:Array(31).fill('')}}
+function state(rows){return {month:'2026-12',rows,done:{},guides:{},aliases:{},issues:{},autoReview:{},closed:{},audit:[]}}
+function guide(s,tasks,{day=28,scope='MANHA',complete=false,turns=['MANHA']}={}){
+ const group={day,scope,turns,complete,owner:false,actor:'actor'};
+ const g={month:s.month,by:'Supervisão',from:'test-sender',stamp:1,resolved:0,groups:{[day+'|'+scope]:group},tasks, deferred:[]};
+ s.guides.actor=g;return {g,group}
+}
+function task(id,name,kind='person',stage='status',code=null){return {key:'28|MANHA|'+kind+'|'+id+'|'+name+'|'+code,day:28,scope:'MANHA',kind,stage,id:kind==='identity'?undefined:id,name,code,candidates:kind==='identity'?[id]:undefined}}
+test('status batch confirms selected rows only and permits partial reply',()=>{
+ const s=state([row(1,'ANA SILVA'),row(2,'JOAO SOUSA'),row(3,'MARIA LIMA')]);
+ const {g}=guide(s,[task(1,'ANA SILVA'),task(2,'JOAO SOUSA'),task(3,'MARIA LIMA')]);
+ const msg=api.guidePrompt(s,g);assert.match(msg,/Resolver em bloco/);const token=g.batch.token;
+ assert.match(api.guideAnswer(s,g,'BLOCO '+token+' 1=P 3=FO',2),/2 registro/);
+ assert.equal(s.done['28-MANHA'].map[1],'P');assert.equal(s.done['28-MANHA'].map[3],'FO');assert.equal(s.done['28-MANHA'].map[2],undefined);assert.equal(g.tasks.length,1)
+});
+test('TODOS P is explicit and ordinary 1 only answers one',()=>{
+ const s=state([row(1,'ANA SILVA'),row(2,'JOAO SOUSA')]);const {g}=guide(s,[task(1,'ANA SILVA'),task(2,'JOAO SOUSA')]);api.guidePrompt(s,g);
+ api.guideAnswer(s,g,'1',2);assert.equal(s.done['28-MANHA'].map[1],'P');assert.equal(s.done['28-MANHA'].map[2],undefined);
+ const q=state([row(1,'ANA SILVA'),row(2,'JOAO SOUSA')]);const {g:h}=guide(q,[task(1,'ANA SILVA'),task(2,'JOAO SOUSA')]);api.guidePrompt(q,h);api.guideAnswer(q,h,'BLOCO '+h.batch.token+' TODOS P',2);assert.equal(q.done['28-MANHA'].map[2],'P');
+});
+test('stale token cannot apply changes',()=>{
+ const s=state([row(1,'ANA SILVA'),row(2,'JOAO SOUSA')]);const {g}=guide(s,[task(1,'ANA SILVA'),task(2,'JOAO SOUSA')]);api.guidePrompt(s,g);
+ assert.match(api.guideAnswer(s,g,'BLOCO 000000 TODOS P',2),/bloco mudou/);assert.equal(Object.keys(s.done).length,0)
+});
+test('changed status blocks entire stale batch',()=>{
+ const s=state([row(1,'ANA SILVA'),row(2,'JOAO SOUSA')]);const {g}=guide(s,[task(1,'ANA SILVA'),task(2,'JOAO SOUSA')]);api.guidePrompt(s,g);const token=g.batch.token;s.rows[1].manual={28:{code:'FE'}};
+ assert.match(api.guideAnswer(s,g,'BLOCO '+token+' TODOS P',2),/Nenhum lançamento/);assert.equal(Object.keys(s.done).length,0)
+});
+test('unique identity proposals can be affirmed with exact batch token',()=>{
+ const s=state([row(1,'ANA DE SOUZA'),row(2,'JOAO DA SILVA')]);const {g}=guide(s,[task(1,'ANA SOUSA','identity','identity','P'),task(2,'JOAO SILVA','identity','identity','FO')]);api.guidePrompt(s,g);
+ assert.equal(g.batch.mode,'identity');assert.match(api.guideAnswer(s,g,'CONFIRMAR BLOCO '+g.batch.token,2),/2 registro/);assert.equal(s.done['28-MANHA'].map[1],'P');assert.equal(s.done['28-MANHA'].map[2],'FO')
+});
+test('ambiguous identity cannot enter batch',()=>{
+ const s=state([row(1,'ANA SOUZA'),row(2,'ANA SILVA'),row(3,'JOAO SILVA')]);const a=task(1,'ANA','identity','identity','P');a.candidates=[1,2];const {g}=guide(s,[a,task(3,'JOAO SILVA','identity','identity','P')]);api.guidePrompt(s,g);assert.equal(g.batch,undefined)
+});
+test('same exact recorded status closes only matching obsolete review',()=>{
+ const s=state([row(1,'ANA DE SOUZA')]);s.rows[0].days[27]='FO';s.autoReview[28]={1:'Confirmar ANA SOUZA'};const t=task(1,'ANA SOUZA','identity','identity','FO');const {g}=guide(s,[t]);assert.equal(api.reconciledIdentity(s,g,t),true);assert.equal(s.autoReview[28][1],undefined)
+});
+test('same name does not resolve wrong-turn or contradictory status',()=>{
+ const s=state([row(1,'ANA SOUZA','NOITE')]);s.rows[0].days[27]='FO';const {g}=guide(s,[task(1,'ANA SOUZA','identity','identity','P')]);assert.equal(api.reconciledIdentity(s,g,g.tasks[0]),false);
+ s.rows[0].turn='MANHA';assert.equal(api.reconciledIdentity(s,g,g.tasks[0]),false);
+});
+test('ongoing FE/IN/DES is not automatic P after complete report',()=>{
+ const s=state([row(1,'ANA SOUZA'),row(2,'JOAO SILVA'),row(3,'MARIA LIMA'),row(4,'PEDRO RIBEIRO')]);
+ s.rows[0].days[26]='FE';s.rows[1].days[26]='IN';s.rows[2].days[26]='DES';s.rows[3].days[26]='FO';
+ const {g,group}=guide(s,[],{complete:true});api.guideFill(s,g,group);
+ assert.equal(s.done['28-MANHA'].map[4],'P');for(let i=1;i<=3;i++)assert.equal(s.done['28-MANHA'].map[i],undefined);
+});
+test('batch parser accepts exact commands',()=>{assert(api.guideText('CONFIRMAR BLOCO ABC123'));assert(api.guideText('BLOCO ABC123 1=P 2=FO'));assert(!api.guideText('CONFIRMAR BLOCO ABC'))});
+test('exact full name outranks a conflicting remembered alias',()=>{
+ const s=state([row(1,'ANA PEREIRA DA SILVA'),row(2,'ANA PEREIRA SOUZA')]);
+ s.aliases['MANHA|ANA PEREIRA DA SILVA']=2;
+ assert.equal(api.autoMatch(s,s.rows,{name:'ANA PEREIRA DA SILVA',code:'P'},{scopeTurns:['MANHA'],parity:'PAR'}).match.id,1)
+});
+test('scoped aliases do not bleed into another shift',()=>{
+ const s=state([row(1,'MARIA SOUZA','NOITE'),row(2,'MARIA DA SILVA','MANHA')]);
+ s.aliases['NOITE|MARIA S']=1;
+ assert.equal(api.autoMatch(s,s.rows,{name:'MARIA S',code:'FO'},{scopeTurns:['MANHA'],parity:'PAR'}).match,null)
+});
+test('automatic apply does not convert absent previous protected person into P after complete report',()=>{
+ const s=state([row(1,'ANA SOUZA'),row(2,'JOAO SILVA'),row(3,'MARIA LIMA')]);s.rows[0].days[26]='FE';s.rows[1].days[26]='IN';
+ const p={day:28,scope:'MANHA',scopeTurns:['MANHA'],parity:'PAR',items:[],complete:true,notes:[]};
+ const res=api.autoApply(s,p,'Gestão','actor','test-sender',1,true);
+ assert.equal(res.counts.P,1);assert.equal(s.done['28-MANHA'].map[3],'P');assert.equal(s.done['28-MANHA'].map[1],undefined)
+});
