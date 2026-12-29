@@ -1879,10 +1879,37 @@ export async function gigLivePreflight(env,fetcher=fetch,now=Date.now()){
   ]);
   const phoneOk=phone.ok&&String(phone.data.id)===gigLivePhone&&String(phone.data.display_phone_number||'').replace(/\D/g,'')==='15557784116';
   const tplOk=tpl.ok&&String(tpl.data.id)===gigLiveTemplateId&&tpl.data.name===gigLiveTemplate&&tpl.data.language==='pt_BR'&&tpl.data.category==='MARKETING'&&tpl.data.status==='APPROVED';
-  const appOk=sub.ok&&Array.isArray(sub.data.data)&&sub.data.data.some(x=>String(x.whatsapp_business_api_data?.id||x.id||'')==='1156843383483359');
+  const appOk=sub.ok&&Array.isArray(sub.data.data)&&sub.data.data.some(x=>String(x.whatsapp_business_api_data?.id||x.id||'')==='1156843383483359'&&(!x.override_callback_uri||x.override_callback_uri==='https://romeu-whatsapp.onrender.com/webhook'));
   const result={ok:!!(phoneOk&&tplOk&&appOk),phone:phoneOk?'verified':phone.reason||'not_verified',template:tpl.ok?String(tpl.data.status||'unknown').replace(/[^A-Z_]/g,'')||'unknown':tpl.reason,subscription:appOk?'verified':sub.reason||'not_verified'};
   console.info('GIG OFICIAL PREFLIGHT '+JSON.stringify(result));return result;
  }catch{console.warn('GIG OFICIAL PREFLIGHT unavailable');return {ok:false,reason:'unavailable'};}
+}
+
+/* One-time account-level subscription to the already configured Romeu callback.
+ * The access token must belong to the exact app; never overwrite an existing callback or subscribe an unrelated account. */
+export async function gigLiveConnectSubscription(env,pool,fetcher=fetch,now=Date.now()){
+ if(!pool||!gigLiveBase(env,now)||!env.META_APP_SECRET||now>=gigLiveLaunchUntil)return 'disabled';
+ const appId='1156843383483359',setupKey='gig-waba-2206425310278451-romeu-subscribe-20261229';
+ try{
+  const list=await gigLiveGraph(env,gigLiveWaba+'/subscribed_apps?limit=20',null,fetcher);
+  if(!list.ok||!Array.isArray(list.data.data)){console.info('GIG OFICIAL SUBSCRIBE cannot inspect existing subscription');return 'not_inspected';}
+  const current=list.data.data.find(x=>String(x.whatsapp_business_api_data?.id||x.id||'')===appId);
+  if(current){const valid=!current.override_callback_uri||current.override_callback_uri==='https://romeu-whatsapp.onrender.com/webhook';console.info('GIG OFICIAL SUBSCRIBE '+(valid?'already_connected':'existing_override_not_changed'));return valid?'already_connected':'existing_override_not_changed';}
+  const url='https://graph.facebook.com/'+(env.GRAPH_API_VERSION||'v24.0')+'/debug_token?input_token='+encodeURIComponent(gigLiveToken(env));
+  // Official Meta token introspection; never log the URL, response body or secrets.
+  const response=await fetcher(url,{headers:{authorization:'Bearer '+appId+'|'+env.META_APP_SECRET},signal:AbortSignal.timeout(7500),redirect:'error'});
+  const d=(await response.json().catch(()=>({})))?.data;
+  if(!response.ok||String(d?.app_id)!==appId||d?.is_valid!==true||!Array.isArray(d.scopes)||!d.scopes.includes('whatsapp_business_management')||!d.scopes.includes('whatsapp_business_messaging')){console.info('GIG OFICIAL SUBSCRIBE token app or scopes not verified');return 'token_not_verified';}
+  await pool.query("CREATE TABLE IF NOT EXISTS romeu_gig_prod_setup (setup_key text PRIMARY KEY,status text NOT NULL,reason text,updated_at timestamptz NOT NULL DEFAULT now())");
+  const claim=await pool.query("INSERT INTO romeu_gig_prod_setup(setup_key,status) VALUES($1,'sending') ON CONFLICT DO NOTHING RETURNING setup_key",[setupKey]);
+  if(claim.rowCount!==1)return 'already_claimed';
+  let result,reason;
+  try{const r=await gigLiveGraph(env,gigLiveWaba+'/subscribed_apps',{},fetcher);if(r.ok&&r.data.success===true)result='accepted';else{result=r.ok?'uncertain':'rejected';reason=r.reason||'no_success_confirmation';}}
+  catch{result='uncertain';reason='request_unknown';}
+  await pool.query("UPDATE romeu_gig_prod_setup SET status=$2,reason=$3,updated_at=now() WHERE setup_key=$1 AND status='sending'",[setupKey,result,reason??null]);
+  console.info('GIG OFICIAL SUBSCRIBE '+result+(reason?' '+reason:''));
+  return result;
+ }catch{console.warn('GIG OFICIAL SUBSCRIBE unavailable; no retry');return 'unavailable';}
 }
 async function gigLiveEnsure(pool){
  await pool.query("CREATE TABLE IF NOT EXISTS romeu_gig_award_live (campaign text NOT NULL, recipient_hash text NOT NULL, participant_hash text NOT NULL, step integer NOT NULL DEFAULT 0, status text NOT NULL, answers text NOT NULL DEFAULT '', score integer, invite_id text, invite_delivery text, question_id text, question_delivery text, result_id text, result_delivery text, reason text, updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(campaign,recipient_hash), UNIQUE(campaign,participant_hash))");
@@ -2191,8 +2218,7 @@ if(process.argv[1]&&new URL(import.meta.url).pathname===process.argv[1]){
   void runGigQuestionnairePilot(env,store?.gigPool).catch(()=>console.warn('GIG questionnaire pilot unavailable; no retry'));
   void runGigButtonsPilot(env,store?.gigPool).catch(()=>console.warn('GIG button pilot unavailable; no retry'));
   void runGigTeamPreview(env,store?.gigPool).catch(()=>console.warn('GIG award preview unavailable; no retry'));
-  if(gigLiveConfig(env))void runGigLiveCampaign(env,store?.gigPool).catch(()=>console.warn('GIG OFICIAL campaign unavailable; no retry'));
-  else void gigLivePreflight(env).catch(()=>console.warn('GIG OFICIAL preflight unavailable'));
+  void gigLiveConnectSubscription(env,store?.gigPool).then(()=>gigLiveConfig(env)?runGigLiveCampaign(env,store?.gigPool):gigLivePreflight(env)).catch(()=>console.warn('GIG OFICIAL setup unavailable; no retry'));
   // Fixed public probe only; never sends a WhatsApp message or uses private context.
   void publicLookup({kind:'news',topic:''}).then(rows=>console.info('ROMEU PUBLIC NEWS PROBE '+(rows.length?'OK '+rows.length:'EMPTY'))).catch(()=>console.warn('ROMEU PUBLIC NEWS PROBE UNAVAILABLE'));
 }
