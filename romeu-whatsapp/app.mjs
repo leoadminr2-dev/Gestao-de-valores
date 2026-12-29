@@ -1833,6 +1833,159 @@ export async function gigTeamReceipt(env,pool,status){
  await pool.query("UPDATE romeu_gig_award_preview SET delivery=$4,reason=COALESCE($5,reason),updated_at=now() WHERE test_key IN ($1,$6) AND recipient_hash=$2 AND provider_id=$3 AND (delivery IS NULL OR delivery='sent' AND $4 IN ('delivered','read','failed') OR delivery='delivered' AND $4='read')",[gigTeamKey,gigTeamHash(from),String(status.id),next,reason,gigTeamRetryKey]);
 }
 
+
+/* GIG award production campaign: dedicated verified Romeu phone, separate from attendance and test sender.
+ * Outbound is OFF until an explicitly bounded pilot or consented roster is configured.
+ * Only the approved Meta invite may open a new conversation. Every subsequent question requires a correlated reply. */
+const gigLivePhone='1390847710783957',gigLiveWaba='2206425310278451',gigLiveTemplate='premiacao_gig_2026',gigLiveTemplateId='2317549425484358';
+const gigLiveUntil=Date.parse('2026-12-30T02:00:00Z'),gigLiveLaunchUntil=Date.parse('2026-12-30T00:00:00Z');
+const gigLiveOwner='5521970338222';
+function gigLiveBase(env,now=Date.now()){
+ return gigPilotService(env)&&gigPilotAuthorized(env)&&env.OUTBOUND_ENABLED==='true'&&!!(env.GIG_AWARD_PROD_TOKEN||env.META_ACCESS_TOKEN)&&now<gigLiveUntil&&now>=Date.parse('2026-12-29T18:00:00Z');
+}
+export function gigLiveConfig(env,now=Date.now()){
+ if(!gigLiveBase(env,now))return null;
+ const mode=env.GIG_AWARD_PROD_MODE;
+ if(!['pilot','batch'].includes(mode)||env.GIG_AWARD_PROD_BILLING!=='2026-12-29-single-invite')return null;
+ let rows;
+ if(mode==='pilot')rows=[{phone:gigLiveOwner,matricula:'PILOT-OWNER',consent:true}];
+ else{
+  try{rows=JSON.parse(env.GIG_AWARD_PROD_ROSTER||'[]');}catch{return null;}
+  if(!Array.isArray(rows)||rows.length<1||rows.length>22||rows.length!==Number(env.GIG_AWARD_PROD_COUNT))return null;
+  if(rows.some(r=>!r||!/^55[1-9][0-9]9[0-9]{8}$/.test(r.phone)||!/^\d{4,10}$/.test(r.matricula)||r.consent!==true||r.phone===gigLiveOwner||Object.hasOwn(gigTeamTargets,r.phone)))return null;
+ }
+ if(new Set(rows.map(r=>r.phone)).size!==rows.length||new Set(rows.map(r=>r.matricula)).size!==rows.length)return null;
+ return {mode,key:'gig-oficial-2026-12-29-'+mode,rows,targets:new Set(rows.map(r=>r.phone))};
+}
+function gigLiveHash(v){return crypto.createHash('sha256').update(String(v)).digest('hex');}
+function gigLiveToken(env){return env.GIG_AWARD_PROD_TOKEN||env.META_ACCESS_TOKEN;}
+async function gigLiveGraph(env,path,body,fetcher=fetch){
+ const url='https://graph.facebook.com/'+(env.GRAPH_API_VERSION||'v24.0')+'/'+path;
+ const opts={headers:{authorization:'Bearer '+gigLiveToken(env),'content-type':'application/json'},signal:AbortSignal.timeout(7500),redirect:'error'};
+ if(body){opts.method='POST';opts.body=JSON.stringify(body);}
+ const res=await fetcher(url,opts),data=await res.json().catch(()=>({}));
+ if(!res.ok){const n=Number(data.error?.code);return {ok:false,reason:'http_'+res.status+(Number.isSafeInteger(n)?'_meta_'+n:'')};}
+ return {ok:true,data};
+}
+// Read-only proof of token access, exact commercial phone, template state, and app subscription.
+// Never logs credentials, recipient data or Graph response bodies.
+export async function gigLivePreflight(env,fetcher=fetch,now=Date.now()){
+ if(!gigLiveBase(env,now))return {ok:false,reason:'disabled'};
+ try{
+  const [phone,tpl,sub]=await Promise.all([
+   gigLiveGraph(env,gigLivePhone+'?fields=id,display_phone_number,verified_name',null,fetcher),
+   gigLiveGraph(env,gigLiveTemplateId+'?fields=id,name,status,language,category',null,fetcher),
+   gigLiveGraph(env,gigLiveWaba+'/subscribed_apps?limit=20',null,fetcher)
+  ]);
+  const phoneOk=phone.ok&&String(phone.data.id)===gigLivePhone&&String(phone.data.display_phone_number||'').replace(/\D/g,'')==='15557784116';
+  const tplOk=tpl.ok&&String(tpl.data.id)===gigLiveTemplateId&&tpl.data.name===gigLiveTemplate&&tpl.data.language==='pt_BR'&&tpl.data.category==='MARKETING'&&tpl.data.status==='APPROVED';
+  const appOk=sub.ok&&Array.isArray(sub.data.data)&&sub.data.data.some(x=>String(x.whatsapp_business_api_data?.id||x.id||'')==='1156843383483359');
+  const result={ok:!!(phoneOk&&tplOk&&appOk),phone:phoneOk?'verified':phone.reason||'not_verified',template:tpl.ok?String(tpl.data.status||'unknown').replace(/[^A-Z_]/g,'')||'unknown':tpl.reason,subscription:appOk?'verified':sub.reason||'not_verified'};
+  console.info('GIG OFICIAL PREFLIGHT '+JSON.stringify(result));return result;
+ }catch{console.warn('GIG OFICIAL PREFLIGHT unavailable');return {ok:false,reason:'unavailable'};}
+}
+async function gigLiveEnsure(pool){
+ await pool.query("CREATE TABLE IF NOT EXISTS romeu_gig_award_live (campaign text NOT NULL, recipient_hash text NOT NULL, participant_hash text NOT NULL, step integer NOT NULL DEFAULT 0, status text NOT NULL, answers text NOT NULL DEFAULT '', score integer, invite_id text, invite_delivery text, question_id text, question_delivery text, result_id text, result_delivery text, reason text, updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(campaign,recipient_hash), UNIQUE(campaign,participant_hash))");
+}
+export function gigLiveQuestion(step,mode){
+ if(!Number.isInteger(step)||step<1||step>5)throw Error('invalid step');
+ const [question,choices,labels]=gigButtonsQuestions[step-1],progress='🟨'.repeat(step)+'⬜'.repeat(5-step);
+ return {type:'interactive',interactive:{type:'button',header:{type:'text',text:'🏆 DESTAQUES GIG 2026 🏆'},body:{text:'🎯 DESAFIO DE CONHECIMENTOS\n'+progress+' '+step+'/5\n\n'+question+'\n\n'+choices.map((v,i)=>'ABC'[i]+' — '+v).join('\n')},footer:{text:mode==='pilot'?'🌟 Teste técnico • não vale para o sorteio':'🌟 Premiação GIG • Coordenação'},action:{buttons:labels.map((title,i)=>({type:'reply',reply:{id:'gigawardlive20261229:'+step+':'+'ABC'[i],title}}))}}};
+}
+async function gigLivePost(env,cfg,from,body,fetcher){
+ if(!cfg.targets.has(from))throw Error('recipient not authorized');
+ try{
+  const out=await gigLiveGraph(env,gigLivePhone+'/messages',{...body,messaging_product:'whatsapp',recipient_type:'individual',to:from},fetcher);
+  if(!out.ok)return {status:'rejected',reason:out.reason};
+  const id=String(out.data.messages?.[0]?.id||'');
+  return id&&id.length<=512?{status:'accepted',id}:{status:'uncertain',reason:'no_message_id'};
+ }catch{return {status:'uncertain',reason:'send_or_persistence_unknown'};}
+}
+async function gigLiveDispatch(env,pool,cfg,from,step,body,fetcher){
+ const out=await gigLivePost(env,cfg,from,body,fetcher);
+ const who=gigLiveHash(from);
+ if(step===0){
+  await pool.query("UPDATE romeu_gig_award_live SET status=$3,invite_id=$4,reason=$5,updated_at=now() WHERE campaign=$1 AND recipient_hash=$2 AND step=0 AND status='invite_sending'",[cfg.key,who,out.status==='accepted'?'invited':out.status,out.id??null,out.reason??null]);
+ }else if(step===6){
+  await pool.query("UPDATE romeu_gig_award_live SET status=$3,result_id=$4,reason=$5,updated_at=now() WHERE campaign=$1 AND recipient_hash=$2 AND step=6 AND status='result_sending'",[cfg.key,who,out.status==='accepted'?'completed':out.status,out.id??null,out.reason??null]);
+ }else{
+  await pool.query("UPDATE romeu_gig_award_live SET status=$4,question_id=$5,question_delivery=NULL,reason=$6,updated_at=now() WHERE campaign=$1 AND recipient_hash=$2 AND step=$3 AND status='question_sending'",[cfg.key,who,step,out.status==='accepted'?'awaiting':out.status,out.id??null,out.reason??null]);
+ }
+ console.info('GIG OFICIAL '+cfg.mode+' step '+step+' '+out.status+(out.reason?' '+out.reason:''));
+ return out.status;
+}
+const gigLiveInvite={type:'template',template:{name:gigLiveTemplate,language:{code:'pt_BR'},components:[{type:'button',sub_type:'quick_reply',index:'0',parameters:[{type:'payload',payload:'giglive20261229:start'}]},{type:'button',sub_type:'quick_reply',index:'1',parameters:[{type:'payload',payload:'giglive20261229:decline'}]}]}};
+export async function runGigLiveCampaign(env,pool,fetcher=fetch,now=Date.now()){
+ const cfg=gigLiveConfig(env,now);
+ if(!pool||!cfg||now>=gigLiveLaunchUntil)return [];
+ const pre=await gigLivePreflight(env,fetcher,now);
+ if(!pre.ok)return ['preflight_not_ready'];
+ await gigLiveEnsure(pool);
+ // Batch is forbidden until the official-number pilot finished and its final message was delivered or read.
+ if(cfg.mode==='batch'){
+  const pilot=await pool.query("SELECT 1 FROM romeu_gig_award_live WHERE campaign='gig-oficial-2026-12-29-pilot' AND recipient_hash=$1 AND status='completed' AND result_delivery IN ('delivered','read')",[gigLiveHash(gigLiveOwner)]);
+  if(pilot.rowCount!==1)return ['pilot_not_delivered'];
+ }
+ const results=[];
+ for(const row of cfg.rows){
+  try{
+   const claim=await pool.query("INSERT INTO romeu_gig_award_live(campaign,recipient_hash,participant_hash,step,status) VALUES($1,$2,$3,0,'invite_sending') ON CONFLICT DO NOTHING RETURNING step",[cfg.key,gigLiveHash(row.phone),gigLiveHash(row.matricula)]);
+   if(claim.rowCount!==1){results.push('already_claimed');continue;}
+   const status=await gigLiveDispatch(env,pool,cfg,row.phone,0,gigLiveInvite,fetcher);
+   results.push(status);
+   if(status!=='accepted')break; // stop on first failed/uncertain invitation, never blind retry
+  }catch{results.push('unavailable');break;}
+ }
+ return results;
+}
+export async function gigLiveReply(env,pool,from,m,fetcher=fetch,now=Date.now()){
+ const cfg=gigLiveConfig(env,now);
+ if(!pool||!cfg||!cfg.targets.has(from)||!m?.id)return false;
+ const timestamp=Number(m.timestamp)*1000,context=String(m.context?.id||'');
+ if(!Number.isFinite(timestamp)||timestamp<now-24*60*60*1000||timestamp>now+60000||!context||context.length>512)return false;
+ const isInvite=m.type==='button',isQuestion=m.type==='interactive'&&m.interactive?.type==='button_reply';
+ if(!isInvite&&!isQuestion)return false;
+ const who=gigLiveHash(from);
+ await gigLiveEnsure(pool);
+ if(isInvite){
+  const payload=String(m.button?.payload||''),label=String(m.button?.text||'');
+  const start=payload==='giglive20261229:start'||(payload==='Iniciar questionário'&&label==='Iniciar questionário');
+  const decline=payload==='giglive20261229:decline'||(payload==='Não participar'&&label==='Não participar');
+  if(!start&&!decline)return false;
+  const claim=await pool.query("UPDATE romeu_gig_award_live SET status=$4,step=$5,updated_at=now() WHERE campaign=$1 AND recipient_hash=$2 AND step=0 AND status='invited' AND invite_id=$3 RETURNING step",[cfg.key,who,context,decline?'declined':'question_sending',decline?0:1]);
+  if(claim.rowCount===1&&!decline)await gigLiveDispatch(env,pool,cfg,from,1,gigLiveQuestion(1,cfg.mode),fetcher);
+  return true;
+ }
+ const match=String(m.interactive.button_reply?.id||'').match(/^gigawardlive20261229:([1-5]):([ABC])$/);
+ if(!match)return false;
+ const step=Number(match[1]),choice=match[2];
+ const record=await pool.query("SELECT answers FROM romeu_gig_award_live WHERE campaign=$1 AND recipient_hash=$2 AND step=$3 AND status='awaiting' AND question_id=$4",[cfg.key,who,step,context]);
+ if(record.rowCount!==1)return true;
+ const prev=String(record.rows[0].answers||'');
+ if(prev.length!==step-1||!/^[ABC]*$/.test(prev))return true;
+ const answers=prev+choice,last=step===5,score=last?[...answers].filter((a,i)=>a===gigButtonsQuestions[i][3]).length:null;
+ const claim=await pool.query("UPDATE romeu_gig_award_live SET answers=$5,step=$6,status=$7,score=$8,question_id=NULL,question_delivery=NULL,updated_at=now() WHERE campaign=$1 AND recipient_hash=$2 AND step=$3 AND status='awaiting' AND question_id=$4 AND answers=$9 RETURNING step",[cfg.key,who,step,context,answers,step+1,last?'result_sending':'question_sending',score,prev]);
+ if(claim.rowCount!==1)return true;
+ if(!last)await gigLiveDispatch(env,pool,cfg,from,step+1,gigLiveQuestion(step+1,cfg.mode),fetcher);
+ else{
+  const text='🎊 DESAFIO GIG CONCLUÍDO! 🎊\n\n🏆 '+score+' de 5 acertos\n⭐ '+score*20+'% de aproveitamento\n\n'+(cfg.mode==='pilot'?'Teste técnico. Não vale para a premiação.':score===5?'🎟️ Você concluiu o questionário com aproveitamento total. A coordenação fará a validação da elegibilidade.':'✨ Obrigado por participar do desafio!');
+  await gigLiveDispatch(env,pool,cfg,from,6,{type:'text',text:{preview_url:false,body:text}},fetcher);
+ }
+ return true;
+}
+export async function gigLiveReceipt(env,pool,status,now=Date.now()){
+ const cfg=gigLiveConfig(env,now),from=String(status?.recipient_id||'').replace(/\D/g,'');
+ if(!pool||!cfg||!cfg.targets.has(from)||!status.id)return;
+ const next=String(status.status||'');
+ if(!['sent','delivered','read','failed'].includes(next))return;
+ const code=Number(status.errors?.[0]?.code),reason=next==='failed'?(Number.isSafeInteger(code)?'meta_'+code:'provider_failed'):null;
+ await gigLiveEnsure(pool);
+ for(const kind of ['invite','question','result']){
+  const idCol=kind+'_id',deliveryCol=kind+'_delivery';
+  await pool.query("UPDATE romeu_gig_award_live SET "+deliveryCol+"=$4,reason=COALESCE($5,reason),updated_at=now() WHERE campaign=$1 AND recipient_hash=$2 AND "+idCol+"=$3 AND ("+deliveryCol+" IS NULL OR "+deliveryCol+"='sent' AND $4 IN ('delivered','read','failed') OR "+deliveryCol+"='delivered' AND $4='read')",[cfg.key,gigLiveHash(from),String(status.id),next,reason]);
+ }
+}
+
 export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAudio,think=conversationalReply}={}){
   const gig=store?.gigPool?gigRuntime(store.gigPool,phone=>env.GIG_ADMIN?phone===env.GIG_ADMIN:allowed.size===1&&allowed.has(phone)):null;
   const allowed=new Set((env.AUTHORIZED_NUMBERS||'').split(',').map(n=>n.replace(/\D/g,'')).filter(Boolean));
@@ -1886,6 +2039,18 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
     let accepted=0,ignored=0,errors=0;
     for(const entry of data.entry.slice(0,10))for(const change of (entry.changes||[]).slice(0,10)){
       const value=change.value||{};
+      if(value.metadata?.phone_number_id===gigLivePhone){
+        // Verify the same signed webhook and exact WABA. Never route official campaign traffic into attendance or personal assistant.
+        if(String(entry.id)!==gigLiveWaba||!store?.gigPool||!gigLiveConfig(env)){ignored++;continue;}
+        for(const receipt of (value.statuses||[]).slice(0,50)){
+          try{await gigLiveReceipt(env,store.gigPool,receipt);}catch{errors++;console.warn('GIG OFICIAL receipt unavailable');}
+        }
+        for(const msg of (value.messages||[]).slice(0,20)){
+          try{const from=String(msg.from||'').replace(/\D/g,'');if(await gigLiveReply(env,store.gigPool,from,msg)){accepted++;}else{ignored++;}}
+          catch{errors++;console.warn('GIG OFICIAL reply unavailable');}
+        }
+        continue;
+      }
       if(value.metadata?.phone_number_id!==env.META_PHONE_NUMBER_ID){ignored++;continue;}
       for(const s of (value.statuses||[]).slice(0,50)){
         if(store?.ile){try{await store.ile.receipt(s);}catch{errors++;}}
@@ -2026,6 +2191,8 @@ if(process.argv[1]&&new URL(import.meta.url).pathname===process.argv[1]){
   void runGigQuestionnairePilot(env,store?.gigPool).catch(()=>console.warn('GIG questionnaire pilot unavailable; no retry'));
   void runGigButtonsPilot(env,store?.gigPool).catch(()=>console.warn('GIG button pilot unavailable; no retry'));
   void runGigTeamPreview(env,store?.gigPool).catch(()=>console.warn('GIG award preview unavailable; no retry'));
+  if(gigLiveConfig(env))void runGigLiveCampaign(env,store?.gigPool).catch(()=>console.warn('GIG OFICIAL campaign unavailable; no retry'));
+  else void gigLivePreflight(env).catch(()=>console.warn('GIG OFICIAL preflight unavailable'));
   // Fixed public probe only; never sends a WhatsApp message or uses private context.
   void publicLookup({kind:'news',topic:''}).then(rows=>console.info('ROMEU PUBLIC NEWS PROBE '+(rows.length?'OK '+rows.length:'EMPTY'))).catch(()=>console.warn('ROMEU PUBLIC NEWS PROBE UNAVAILABLE'));
 }
