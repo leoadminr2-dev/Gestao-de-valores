@@ -1198,8 +1198,18 @@ function revise(s,p,by){
 function gigRuntime(pool,admin){
  let setup
  const panelAllowed=(s,who)=>!!(s.people[who]||s.panelPeople?.[who]);
+ const roles=['COORDENACAO','SUPERVISAO','ENCARREGADO','VISITANTE'];
+ const userRole=(s,who)=>s.panelPeople?.[who]?.role||s.people[who]?.role||'ENCARREGADO';
+ const roleFor=(s,rec)=>!rec||rec.owner?'COORDENACAO':userRole(s,rec.who);
+ const personFor=(s,rec)=>!rec||rec.owner?'Leonardo Moreira':(s.panelPeople?.[rec.who]?.name||s.people[rec.who]?.name||'Contato autorizado');
+ const permissions={
+ COORDENACAO:['read','import','storeModel','getModel','add','alias','reviewShift','dismiss','restrict','correct','register','remove','panelRegister','panelRemove','panelRole','excludeEmployee','restoreEmployee','edit','mark','closeDay','unlockDay','profile','reopen'],
+ SUPERVISAO:['read','alias','reviewShift','dismiss','correct','edit','mark','profile'],
+ ENCARREGADO:['read','reviewShift','dismiss','mark'],
+ VISITANTE:[]
+ };
  const sessionRecord=(s,token)=>/^[a-f0-9]{64}$/.test(token||'')?s.sessions[hash(token)]:null;
- const sessionAllowed=(s,rec)=>!!(rec&&rec.exp>Date.now()&&(rec.owner||panelAllowed(s,rec.who)));
+ const sessionAllowed=(s,rec)=>!!(rec&&rec.exp>Date.now()&&(rec.owner||panelAllowed(s,rec.who)&&userRole(s,rec.who)!=='VISITANTE'));
  async function tx(fn){
   if(!setup)setup=pool.query("CREATE TABLE IF NOT EXISTS romeu_gig_v3 (id int PRIMARY KEY, state jsonb NOT NULL)").then(()=>pool.query("INSERT INTO romeu_gig_v3 VALUES(1,'{}') ON CONFLICT DO NOTHING")).catch(e=>{setup=null;throw e})
   await setup
@@ -1211,6 +1221,14 @@ function gigRuntime(pool,admin){
    for(let k of ['shiftRequests','pending','seen','sessions','codes'])for(let [id,v] of Object.entries(s[k]))if(v.exp<Date.now())delete s[k][id]
    for(let k of ['aliases','issues','notify'])s[k]??={}
    if(!s.panelPeople)s.panelPeople={'51d3c40fdaf8cb0707fb268a3b6399d511d1a94121d0d6d39a251907d614d865':{name:'Germano Predial',end:'0629'}};
+   if(!s.panelRolesV1){
+    Object.assign(s.panelPeople,{
+      '51d3c40fdaf8cb0707fb268a3b6399d511d1a94121d0d6d39a251907d614d865':{name:'Germano Predial',end:'0629',role:'COORDENACAO'},
+      '8c20db004d7e790e4bd01812ab1ae9582e58b0550a4c53faea0e49907ffe1207':{name:'Fábio Bento',end:'3268',role:'COORDENACAO'},
+      'c93c462d2d3636b85e4fc728e30f67850fe45ef1e076d5b30b75847bf0cf3453':{name:'Erick ADM Predial',end:'2854',role:'COORDENACAO'}
+    });
+    s.panelRolesV1=true;
+   }
    let current=local().slice(0,7)
    if(s.month&&s.month<current){archive(s);s.month=current;s.roll=true;s.rows=s.rows.map(r=>({...r,manual:{},daySchedule:{},exitDay:r.exitDay?1:undefined,start:1,days:Array(31).fill(''),parity:r.parity==='PAR'||r.parity==='IMPAR'?'?':r.parity}))}
    let result=await fn(s,c)
@@ -1241,7 +1259,7 @@ function gigRuntime(pool,admin){
    try{
     if(known&&s.notify[who])s.notify[who].last=now
     if(t==='PAINEL GIG'){
-     if(!owner&&!panelAllowed(s,who))return 'Painel completo disponível somente para contatos cadastrados pela gestão.';
+     if(!owner&&(!panelAllowed(s,who)||userRole(s,who)==='VISITANTE'))return 'Consulte os indicadores públicos em '+origin+'. O painel administrativo está reservado às lideranças autorizadas.';
      const ticket=crypto.randomBytes(32).toString('hex');
      for(const [key,record] of Object.entries(s.codes))if(record.who===who)delete s.codes[key];
      s.codes[hash(ticket)]={who,owner,exp:now+15*60*1000};
@@ -1342,9 +1360,11 @@ function gigRuntime(pool,admin){
      const token=req.headers.get('x-gig-panel-session');
      const rec=sessionRecord(s,token);
      if(b.op==='panelLogout'){if(rec)delete s.sessions[hash(token)];return {ok:true};}
-     if(b.op==='panelCheck')return {ok:sessionAllowed(s,rec)};
+     if(b.op==='panelCheck')return {ok:sessionAllowed(s,rec),...(sessionAllowed(s,rec)?{role:roleFor(s,rec),name:personFor(s,rec)}:{})};
      if(token!==null)assert(sessionAllowed(s,rec),'Acesso expirado ou revogado. Envie PAINEL GIG no WhatsApp.');
-     const session=true
+     const session=true,role=roleFor(s,rec),actor=personFor(s,rec),allowed=permissions[role]||[];
+     assert(allowed.includes(b.op),'Seu perfil não permite esta operação. Procure a Coordenação.');
+     const auditStart=(s.audit||[]).length;
     if(['import','storeModel','getModel'].includes(b.op)){
      await c.query('CREATE TABLE IF NOT EXISTS romeu_gig_models (month text PRIMARY KEY, data text NOT NULL)')
      if(b.op==='getModel'){
@@ -1401,23 +1421,28 @@ function gigRuntime(pool,admin){
      const digest=hash(JSON.stringify([p,s.version,x.time]))
      if(!b.digest)return {digest,summary:p.summary,people:Object.keys(p.map).map(id=>p.map[id]+' · '+s.rows.find(r=>r.id===+id).name)}
      assert(b.digest===digest,'Escala alterada. Revise novamente.')
-     s.done[p.key]={...p,by:'Gestão • conferido',actor:hash(x.from),from:x.from,time:Date.now()}
+     s.done[p.key]={...p,by:actor+' • conferido',actor:hash(x.from),confirmedBy:actor,from:x.from,time:Date.now()}
      ;(s.audit??=[]).push({month:s.month,key:p.key,by:'Gestão',time:Date.now(),action:'Turno conferido',ids:b.ids,assignment:b.assignment})
      delete s.issues[b.id];delete s.pending[hash(x.from)]
     }
     if(b.op==='dismiss')delete s.issues[b.id]
     if(b.op==='restrict'){assert(!b.value||Object.keys(s.people).length,'Cadastre as lideranças primeiro.');s.restrict=!!b.value;s.pending={}}
-    if(b.op==='correct')revise(s,b,'Gestão')
+    if(b.op==='correct')revise(s,b,actor)
     if(b.op==='register'){
      assert(/^55\d{10,11}$/.test(b.phone)&&turns.includes(b.turn)&&b.name.trim()&&b.name.length<60,'Confira telefone, nome e turno.')
-     let k=hash(b.phone);s.people[k]={name:b.name,turn:b.turn,end:b.phone.slice(-4)};delete s.pending[k]
+     let k=hash(b.phone);assert(!b.role||roles.includes(b.role),'Perfil inválido.');s.people[k]={name:b.name,turn:b.turn,end:b.phone.slice(-4),role:b.role||s.people[k]?.role||'ENCARREGADO'};delete s.pending[k]
     }
     if(b.op==='remove'){delete s.people[b.id];delete s.notify[b.id];delete s.pending[b.id]}
     if(b.op==='panelRegister'){
      assert(/^55\d{10,11}$/.test(b.phone)&&typeof b.name==='string'&&b.name.trim()&&b.name.length<60,'Confira telefone e nome.');
-     s.panelPeople[hash(b.phone)]={name:b.name.trim(),end:b.phone.slice(-4)};
+     const k=hash(b.phone);assert(!b.role||roles.includes(b.role),'Perfil inválido.');s.panelPeople[k]={name:b.name.trim(),end:b.phone.slice(-4),role:b.role||s.panelPeople[k]?.role||'ENCARREGADO'};
     }
     if(b.op==='panelRemove')delete s.panelPeople[b.id];
+    if(b.op==='panelRole'){
+     assert(roles.includes(b.role)&&(s.people[b.id]||s.panelPeople[b.id]),'Contato ou perfil inválido.');
+     if(s.people[b.id])s.people[b.id].role=b.role;
+     if(s.panelPeople[b.id])s.panelPeople[b.id].role=b.role;
+    }
     if(b.op==='excludeEmployee'||b.op==='restoreEmployee'){
      const r=s.rows?.find(x=>x.id===b.id)
      assert(r&&s.month===b.month&&r.name===b.name&&!s.roll,'Cadastro alterado. Atualize o painel.')
@@ -1461,7 +1486,7 @@ function gigRuntime(pool,admin){
         assert(!Object.values(s.pending).some(x=>x.day===day||x.key?.startsWith(day+'-'))&&!Object.values(s.issues).some(x=>x.month===s.month&&(x.proposal?.day===day||x.guided&&x.day===day&&x.guidedOpen))&&!Object.values(s.guides||{}).some(g=>g.month===s.month&&[...g.tasks,...g.deferred].some(t=>t.day===day)),'Há informativos ou confirmações pendentes.')
         assert(!coverage.list.some(x=>x.turn==='SEM TURNO'),'Confira os cadastros sem turno.')
         assert(turns.every(t=>s.done[day+'-'+t]||b.checked?.includes(t)),'Valide os três turnos.');assert(b.reviewed===true,'Confirme a revisão de todos os turnos.')
-        s.closed[day]={time,snapshot:coverage}
+        s.closed[day]={time,snapshot:coverage,by:actor,role}
         s.audit.push({month:s.month,key:String(day),time,action:'Fechamento',by:'Gestão',total:coverage.total})
        }else{
         assert(Array.isArray(b.ids)&&b.ids.length>0&&new Set(b.ids).size===b.ids.length&&b.ids.length<=380,'Confira os selecionados.')
@@ -1473,6 +1498,7 @@ function gigRuntime(pool,admin){
          const reset=b.code==='RESET'
          assert(!reset||r.manual?.[day],'Só é possível desfazer um apontamento manual.')
          assert(v.turn!=='SEM TURNO','Defina o turno no cadastro antes de lançar.');const old=v.code,entry=Object.values(s.done).find(x=>x.day===day&&x.map[id])
+         assert(role!=='ENCARREGADO'||(!old&&!reset),'Encarregados podem lançar pendências em branco; correções de registros existentes cabem à supervisão ou coordenação.');
          let next=reset?entry?.map[id]||r.days[day-1]||'':b.code
          assert(reset||next!==old,'Há pessoas que já têm o código selecionado.')
          assert(b.ids.length===1||!old,'Em lote, selecione apenas campos em branco.')
@@ -1486,7 +1512,7 @@ function gigRuntime(pool,admin){
         for(const a of preview){
          const r=s.rows.find(x=>x.id===a.id);r.manual??={}
          if(b.code==='RESET')delete r.manual[day]
-         else r.manual[day]={code:a.next,time}
+         else r.manual[day]={code:a.next,time,by:actor,role}
          s.audit.push({month:s.month,key:String(day),id:a.id,by:'Gestão',time,action:(a.old||'Em branco')+' → '+(a.next||'Em branco'),reason})
         }
         for(const [id,v] of Object.entries(s.pending))if(v.day===day||v.key?.startsWith(day+'-'))delete s.pending[id]
@@ -1497,12 +1523,18 @@ function gigRuntime(pool,admin){
     if(b.op==='reopen'){
      assert(!s.closed?.[s.done[b.key]?.day],'Reabra o dia primeiro.')
      let v=s.done[b.key];assert(v&&b.reason?.trim(),'Informe o motivo.')
-     ;(s.audit??=[]).push({old:v,month:s.month,reason:b.reason,time:Date.now()});delete s.done[b.key];s.version=Date.now();s.pending={}
+     ;(s.audit??=[]).push({old:v,month:s.month,key:b.key,action:'Turno reaberto',reason:b.reason,time:Date.now()});delete s.done[b.key];s.version=Date.now();s.pending={}
+    }
+    if(b.op!=='read'){
+     s.audit??=[];
+     const actionNames={import:'Importação da frequência',storeModel:'Modelo XLSM salvo',add:'Colaborador incluído',alias:'Vínculo de abreviação atualizado',dismiss:'Pendência resolvida',restrict:'Regra de remetentes atualizada',register:'Liderança cadastrada',remove:'Liderança removida',panelRegister:'Acesso cadastrado',panelRemove:'Acesso removido',panelRole:'Perfil de acesso alterado',edit:'Turno/plantão alterado'};
+     if(s.audit.length===auditStart)s.audit.push({month:s.month,key:String(b.day||b.key||'Cadastro'),id:typeof b.id==='number'?b.id:undefined,action:actionNames[b.op]||b.op,time:Date.now(),reason:b.op==='panelRole'?b.role:undefined});
+     for(const row of s.audit.slice(auditStart)){row.by=actor;row.actorRole=role;row.actorId=rec?.who||'gestao';}
     }
     let view=Object.hasOwn(s.archives,b.view)?s.archives[b.view]:s
     const selected=view===s?s.month:b.view
     const revisions=selected&&view===s?Object.fromEntries(Array.from({length:31},(_,i)=>[i+1,revision9(s,i+1)])):{}
-    return {session,revisions,closed:view.closed||{},autoReview:view.autoReview||{},aliases:s.aliases,issues:s.issues,restrict:s.restrict,roll:s.roll,model:!!view.model,audit:(s.audit||[]).filter(x=>x.action&&x.month===selected),month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,panelPeople:s.panelPeople,done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
+    return {session,profile:{name:actor,role,permissions:allowed},revisions,closed:view.closed||{},autoReview:view.autoReview||{},aliases:s.aliases,issues:s.issues,restrict:s.restrict,roll:s.roll,model:!!view.model,audit:(s.audit||[]).filter(x=>x.action&&x.month===selected),month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,panelPeople:role==='COORDENACAO'?s.panelPeople:{},done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
    }))
   }catch(e){return respond({error:e.message.startsWith('GIG ')?e.message.slice(4):'Operação indisponível. Tente novamente.'},400)}
  }
