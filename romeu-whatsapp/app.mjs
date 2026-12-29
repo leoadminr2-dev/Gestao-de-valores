@@ -1195,6 +1195,35 @@ function revise(s,p,by){
  v.summary=v.summary.replace(/Faltas \d+/,'Faltas '+count(v.map,'FN')).replace(/Atestados \d+/,'Atestados '+count(v.map,'FJ'))
  ;(s.audit??=[]).push({month:s.month,id:p.id,key:p.key,time:Date.now(),by,action:'FN → FJ'})
 }
+// Follow-up after a received report; never infer attendance from a reminder.
+function guideReminder(s,who,g,admin,now,hour){
+ if(g.month!==s.month||!/^\d{8,16}$/.test(g.from||'')||hash(g.from)!==who)return null;
+ const role=s.people[who];
+ if(!role||admin(g.from)||s.panelPeople?.[who]?.role==='VISITANTE')return null;
+ const scopes=guideScope(role,false);
+ if(!scopes.includes('NOITE')&&(hour<6||hour>=22))return null;
+ const age=now-Number(g.stamp)*1000;
+ if(!Number.isFinite(age)||age<30*60000||age>=23*3600000)return null;
+ if(g.reminder?.at&&now-g.reminder.at<60*60000)return null;
+ const groups=new Map(),coverage=new Map();
+ for(const t of [...(g.tasks||[]),...(g.deferred||[])]){
+  const group=guideGroup(g,t);
+  if(!group||s.closed?.[t.day]||!group.turns.every(x=>scopes.includes(x)))continue;
+  if(t.kind==='person'&&t.id){
+   if(!coverage.has(t.day))coverage.set(t.day,coverage9(s,t.day));
+   const entry=coverage.get(t.day).list.find(x=>x.id===t.id);
+   if(entry&&!entry.why)continue;
+  }
+  const key=t.day+'|'+t.scope,items=groups.get(key)||new Set();
+  items.add(t.key||guideId(t));groups.set(key,items);
+ }
+ if(!groups.size)return null;
+ const label={DIA:'Diurno',MANHA:'Manhã',TARDE:'Tarde',NOITE:'Noturno',GERAL:'Geral'};
+ const list=[...groups].sort((a,b)=>Number(a[0].split('|')[0])-Number(b[0].split('|')[0]));
+ const count=list.reduce((n,[,items])=>n+items.size,0);
+ const lines=list.map(([key,items])=>{const [day,scope]=key.split('|');return day+'/'+s.month.slice(5)+' • '+(label[scope]||scope)+': '+items.size+' pendência(s)'});
+ return {id:who,from:g.from,at:now,count,body:'⚠️ ASSISTENTE ADMINISTRATIVO – GIG\n'+count+' pendência(s) aguardam sua confirmação.\n'+lines.join('\n')+'\n\nPrecisamos concluir a frequência sem pendências. Responda CONTINUAR GIG para retomar a conferência, inclusive os itens adiados. O turno não será considerado concluído até resolver as divergências.'};
+}
 function gigRuntime(pool,admin){
  let setup
  const panelAllowed=(s,who)=>!!(s.people[who]||s.panelPeople?.[who]);
@@ -1540,19 +1569,37 @@ function gigRuntime(pool,admin){
  }
  async function tick(send){
     const day=local().slice(0,10),hour=+local().slice(11,13)
-    if(hour<10)return
     let queue=await tx(s=>{
      if(!s.month||s.roll||s.month!==day.slice(0,7))return null
      let out=[]
+     for(const [id,g] of Object.entries(s.guides||{})){
+      const p=guideReminder(s,id,g,admin,Date.now(),hour);
+      if(!p)continue;
+      g.reminder={at:p.at,count:p.count,status:'reserved'};
+      out.push({...p,guided:true});
+     }
+     if(hour<10)return out.length?out:null
      for(let [id,p] of Object.entries(s.notify)){
       if(Date.now()-p.last>23*3600000||(!p.owner&&!s.people[id])||(p.owner&&!admin(p.from)))continue
       let turn=s.people[id]?.turn,deadline=p.owner?22:({MANHA:10,TARDE:17,NOITE:22})[turn]
-      if(hour<deadline||p.date===day||(!p.owner&&s.closed?.[+day.slice(-2)])||(!p.owner&&s.done[+day.slice(-2)+'-'+turn]))continue
+      if(out.some(q=>q.id===id)||hour<deadline||p.date===day||(!p.owner&&s.closed?.[+day.slice(-2)])||(!p.owner&&s.done[+day.slice(-2)+'-'+turn]))continue
       p.date=day;out.push({id,from:p.from,body:p.owner?daily(s,+day.slice(-2)):'Galeão • Informativo do turno '+turn+' pendente. Encaminhe a mensagem e confirme com SIM.'})
      }
      return out.length?out:null
     })
-    for(let p of queue||[])try{await send(p.from,p.body)}catch{await tx(s=>{if(s.notify[p.id])delete s.notify[p.id].date;return true})}
+    for(const p of queue||[]){
+     if(!p.guided){try{await send(p.from,p.body)}catch{await tx(s=>{if(s.notify[p.id])delete s.notify[p.id].date;return true})}continue}
+     let status='failed';
+     try{
+      const stillOpen=await tx(s=>{
+       const g=s.guides?.[p.id];if(!g||g.reminder?.at!==p.at)return null;
+       return guideReminder(s,p.id,{...g,reminder:null},admin,Date.now(),+local().slice(11,13))||null;
+      });
+      if(!stillOpen)status='cancelled';
+      else {const result=await send(p.from,stillOpen.body);status=result?.skipped?'skipped':'accepted';}
+     }catch{console.warn('GIG pending reminder unavailable')}
+     await tx(s=>{const g=s.guides?.[p.id];if(g?.reminder?.at!==p.at)return null;g.reminder.status=status;g.reminder.finishedAt=Date.now();return true});
+    }
  }
  return {shiftAnswer,query:query9,guide:txt=>guideText(clean(txt))||plainPerson(clean(txt)),tick,message,api,sent:id=>tx(s=>{let v=s.seen[hash(id)];if(v){v.sent=true;delete v.reply}return true})}
 }
