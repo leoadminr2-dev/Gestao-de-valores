@@ -1730,7 +1730,7 @@ export async function gigButtonsReceipt(env,pool,status){
 // Separate from attendance and real prize-draw eligibility. Official Meta API enforces delivery.
 const gigTeamKey='gig-premiacao-coordenacao-2026-12-29';
 const gigTeamRetryKey=gigTeamKey+'-keyword-r1';
-const gigTeamKeywordTargets=Object.freeze({'5521988652854':true});
+const gigTeamKeywordTargets=Object.freeze({'5521988652854':true,'5521985373268':true});
 const gigTeamStart=Date.parse('2026-12-29T17:03:00Z');
 const gigTeamSendEnd=Date.parse('2026-12-29T18:30:00Z');
 const gigTeamReplyEnd=Date.parse('2026-12-30T02:00:00Z');
@@ -1788,7 +1788,7 @@ export async function runGigTeamPreview(env,pool,fetcher=fetch,now=Date.now()){
  return results;
 }
 export async function gigTeamKeyword(env,pool,from,message,fetcher=fetch,now=Date.now()){
- if(!pool||!gigTeamEligible(env,now,true)||!Object.hasOwn(gigTeamKeywordTargets,from)||message?.type!=='text'||!message.id)return false;
+ if(!pool||!gigTeamEligible(env,now,from!=='5521985373268')||!Object.hasOwn(gigTeamKeywordTargets,from)||message?.type!=='text'||!message.id)return false;
  const keyword=String(message.text?.body||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().replace(/\s+/g,' ').toUpperCase();
  if(keyword!=='PREMIACAO GIG')return false;
  const timestamp=Number(message.timestamp)*1000;
