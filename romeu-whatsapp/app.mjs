@@ -1723,6 +1723,11 @@ const gigButtonsQuestions=[
  ['Por que a pontualidade e a assiduidade são importantes?',['Garantir a continuidade do serviço.','Não interferem na operação.','Só importam no fim do mês.'],['A • Continuidade','B • Sem impacto','C • Fim do mês'],'A'],
  ['Como devemos atender passageiros e clientes do aeroporto?',['Com indiferença.','Com respeito e cordialidade.','Discutindo as solicitações.'],['A • Indiferença','B • Cordialidade','C • Discutir'],'B'],
 ];
+// Official award v2: append the company mission without changing completed five-question previews.
+const gigAwardQuestions=[...gigButtonsQuestions,
+ ['Qual é a missão da empresa?',['Servir com orgulho e dedicação.','Cumprir apenas as metas.','Priorizar somente os resultados financeiros.'],['A • Servir','B • Só metas','C • Só resultados'],'A'],
+];
+const gigAwardTotal=gigAwardQuestions.length;
 const gigButtonsEligible=(env,now=Date.now())=>gigPilotService(env)&&gigPilotAuthorized(env)&&env.OUTBOUND_ENABLED==='true'&&!!env.META_ACCESS_TOKEN&&!!env.META_PHONE_NUMBER_ID&&now>=gigButtonsStart&&now<gigButtonsEnd;
 async function gigButtonsEnsure(pool){
  await pool.query("CREATE TABLE IF NOT EXISTS romeu_gig_questionnaire_buttons (test_key text PRIMARY KEY, step integer NOT NULL, answers text NOT NULL DEFAULT '', score integer, status text NOT NULL, provider_id text, delivery text, result_status text, reason text, updated_at timestamptz NOT NULL DEFAULT now())");
@@ -1983,9 +1988,9 @@ async function gigLiveEnsure(pool){
  await pool.query("CREATE TABLE IF NOT EXISTS romeu_gig_award_live (campaign text NOT NULL, recipient_hash text NOT NULL, participant_hash text NOT NULL, step integer NOT NULL DEFAULT 0, status text NOT NULL, answers text NOT NULL DEFAULT '', score integer, invite_id text, invite_delivery text, question_id text, question_delivery text, result_id text, result_delivery text, reason text, updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(campaign,recipient_hash), UNIQUE(campaign,participant_hash))");
 }
 export function gigLiveQuestion(step,mode){
- if(!Number.isInteger(step)||step<1||step>5)throw Error('invalid step');
- const [question,choices,labels]=gigButtonsQuestions[step-1],progress='🟨'.repeat(step)+'⬜'.repeat(5-step);
- return {type:'interactive',interactive:{type:'button',header:{type:'text',text:'🏆 DESTAQUES GIG 2026 🏆'},body:{text:'🎯 DESAFIO DE CONHECIMENTOS\n'+progress+' '+step+'/5\n\n'+question+'\n\n'+choices.map((v,i)=>'ABC'[i]+' — '+v).join('\n')},footer:{text:mode==='pilot'?'🌟 Teste técnico • não vale para o sorteio':'🌟 Premiação GIG • Coordenação'},action:{buttons:labels.map((title,i)=>({type:'reply',reply:{id:'gigawardlive20261229:'+step+':'+'ABC'[i],title}}))}}};
+ if(!Number.isInteger(step)||step<1||step>gigAwardTotal)throw Error('invalid step');
+ const [question,choices,labels]=gigAwardQuestions[step-1],progress='🟨'.repeat(step)+'⬜'.repeat(gigAwardTotal-step);
+ return {type:'interactive',interactive:{type:'button',header:{type:'text',text:'🏆 DESTAQUES GIG 2026 🏆'},body:{text:'🎯 DESAFIO DE CONHECIMENTOS\n'+progress+' '+step+'/'+gigAwardTotal+'\n\n'+question+'\n\n'+choices.map((v,i)=>'ABC'[i]+' — '+v).join('\n')},footer:{text:mode==='pilot'?'🌟 Teste técnico • não vale para o sorteio':'🌟 Premiação GIG • Coordenação'},action:{buttons:labels.map((title,i)=>({type:'reply',reply:{id:'gigawardlive20261229:'+step+':'+'ABC'[i],title}}))}}};
 }
 async function gigLivePost(env,cfg,from,body,fetcher){
  if(!cfg.targets.has(from))throw Error('recipient not authorized');
@@ -2001,8 +2006,8 @@ async function gigLiveDispatch(env,pool,cfg,from,step,body,fetcher){
  const who=gigLiveHash(from);
  if(step===0){
   await pool.query("UPDATE romeu_gig_award_live SET status=$3,invite_id=$4,reason=$5,updated_at=now() WHERE campaign=$1 AND recipient_hash=$2 AND step=0 AND status='invite_sending'",[cfg.key,who,out.status==='accepted'?'invited':out.status,out.id??null,out.reason??null]);
- }else if(step===6){
-  await pool.query("UPDATE romeu_gig_award_live SET status=$3,result_id=$4,reason=$5,updated_at=now() WHERE campaign=$1 AND recipient_hash=$2 AND step=6 AND status='result_sending'",[cfg.key,who,out.status==='accepted'?'completed':out.status,out.id??null,out.reason??null]);
+ }else if(step===gigAwardTotal+1){
+  await pool.query("UPDATE romeu_gig_award_live SET status=$3,result_id=$4,reason=$5,updated_at=now() WHERE campaign=$1 AND recipient_hash=$2 AND step=$6 AND status='result_sending'",[cfg.key,who,out.status==='accepted'?'completed':out.status,out.id??null,out.reason??null,gigAwardTotal+1]);
  }else{
   await pool.query("UPDATE romeu_gig_award_live SET status=$4,question_id=$5,question_delivery=NULL,reason=$6,updated_at=now() WHERE campaign=$1 AND recipient_hash=$2 AND step=$3 AND status='question_sending'",[cfg.key,who,step,out.status==='accepted'?'awaiting':out.status,out.id??null,out.reason??null]);
  }
@@ -2051,20 +2056,20 @@ export async function gigLiveReply(env,pool,from,m,fetcher=fetch,now=Date.now())
   if(claim.rowCount===1&&!decline)await gigLiveDispatch(env,pool,cfg,from,1,gigLiveQuestion(1,cfg.mode),fetcher);
   return true;
  }
- const match=String(m.interactive.button_reply?.id||'').match(/^gigawardlive20261229:([1-5]):([ABC])$/);
+ const match=String(m.interactive.button_reply?.id||'').match(/^gigawardlive20261229:([1-6]):([ABC])$/);
  if(!match)return false;
  const step=Number(match[1]),choice=match[2];
  const record=await pool.query("SELECT answers FROM romeu_gig_award_live WHERE campaign=$1 AND recipient_hash=$2 AND step=$3 AND status='awaiting' AND question_id=$4",[cfg.key,who,step,context]);
  if(record.rowCount!==1)return true;
  const prev=String(record.rows[0].answers||'');
  if(prev.length!==step-1||!/^[ABC]*$/.test(prev))return true;
- const answers=prev+choice,last=step===5,score=last?[...answers].filter((a,i)=>a===gigButtonsQuestions[i][3]).length:null;
+ const answers=prev+choice,last=step===gigAwardTotal,score=last?[...answers].filter((a,i)=>a===gigAwardQuestions[i][3]).length:null;
  const claim=await pool.query("UPDATE romeu_gig_award_live SET answers=$5,step=$6,status=$7,score=$8,question_id=NULL,question_delivery=NULL,updated_at=now() WHERE campaign=$1 AND recipient_hash=$2 AND step=$3 AND status='awaiting' AND question_id=$4 AND answers=$9 RETURNING step",[cfg.key,who,step,context,answers,step+1,last?'result_sending':'question_sending',score,prev]);
  if(claim.rowCount!==1)return true;
  if(!last)await gigLiveDispatch(env,pool,cfg,from,step+1,gigLiveQuestion(step+1,cfg.mode),fetcher);
  else{
-  const text='🎊 DESAFIO GIG CONCLUÍDO! 🎊\n\n🏆 '+score+' de 5 acertos\n⭐ '+score*20+'% de aproveitamento\n\n'+(cfg.mode==='pilot'?'Teste técnico. Não vale para a premiação.':score===5?'🎟️ Você concluiu o questionário com aproveitamento total. A coordenação fará a validação da elegibilidade.':'✨ Obrigado por participar do desafio!');
-  await gigLiveDispatch(env,pool,cfg,from,6,{type:'text',text:{preview_url:false,body:text}},fetcher);
+  const text='🎊 DESAFIO GIG CONCLUÍDO! 🎊\n\n🏆 '+score+' de '+gigAwardTotal+' acertos\n⭐ '+Math.round(score*100/gigAwardTotal)+'% de aproveitamento\n\n'+(cfg.mode==='pilot'?'Teste técnico. Não vale para a premiação.':score===gigAwardTotal?'🎟️ Você concluiu o questionário com aproveitamento total. A coordenação fará a validação da elegibilidade.':'✨ Obrigado por participar do desafio!');
+  await gigLiveDispatch(env,pool,cfg,from,gigAwardTotal+1,{type:'text',text:{preview_url:false,body:text}},fetcher);
  }
  return true;
 }
