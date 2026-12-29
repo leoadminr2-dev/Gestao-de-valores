@@ -1644,6 +1644,88 @@ export async function gigPilotAnswer(env,pool,from,body){
  return '✅ Teste GIG: respostas registradas. Resultado '+score+'/5. Este teste não conta para o sorteio.';
 }
 
+// Interactive owner-only pilot. This does not enroll or notify other collaborators.
+const gigButtonsKey='gig-buttons-owner-2026-12-29';
+const gigButtonsStart=Date.parse('2026-12-29T16:47:00Z');
+const gigButtonsEnd=Date.parse('2026-12-29T20:00:00Z');
+const gigButtonsQuestions=[
+ ['Qual é a principal finalidade do uso correto dos EPIs?',['Proteger a saúde e evitar acidentes.','Apenas cumprir horário.','Agradar a liderança.'],['A • Proteger saúde','B • Cumprir horário','C • Agradar chefia'],'A'],
+ ['Ao identificar um risco na operação, qual é a conduta correta?',['Ignorar.','Sinalizar e comunicar à liderança.','Esperar o próximo turno.'],['A • Ignorar','B • Sinalizar','C • Esperar'],'B'],
+ ['Ao encontrar uma não conformidade na limpeza, o que fazer?',['Corrigir de acordo com o procedimento.','Esconder o problema.','Aguardar uma reclamação.'],['A • Corrigir','B • Esconder','C • Aguardar'],'A'],
+ ['Por que a pontualidade e a assiduidade são importantes?',['Garantir a continuidade do serviço.','Não interferem na operação.','Só importam no fim do mês.'],['A • Continuidade','B • Sem impacto','C • Fim do mês'],'A'],
+ ['Como devemos atender passageiros e clientes do aeroporto?',['Com indiferença.','Com respeito e cordialidade.','Discutindo as solicitações.'],['A • Indiferença','B • Cordialidade','C • Discutir'],'B'],
+];
+const gigButtonsEligible=(env,now=Date.now())=>gigPilotService(env)&&gigPilotAuthorized(env)&&env.OUTBOUND_ENABLED==='true'&&!!env.META_ACCESS_TOKEN&&!!env.META_PHONE_NUMBER_ID&&now>=gigButtonsStart&&now<gigButtonsEnd;
+async function gigButtonsEnsure(pool){
+ await pool.query("CREATE TABLE IF NOT EXISTS romeu_gig_questionnaire_buttons (test_key text PRIMARY KEY, step integer NOT NULL, answers text NOT NULL DEFAULT '', score integer, status text NOT NULL, provider_id text, delivery text, result_status text, reason text, updated_at timestamptz NOT NULL DEFAULT now())");
+}
+async function gigButtonsPost(env,body,fetcher){
+ const url='https://graph.facebook.com/'+(env.GRAPH_API_VERSION||'v24.0')+'/'+encodeURIComponent(env.META_PHONE_NUMBER_ID)+'/messages';
+ const response=await fetcher(url,{method:'POST',headers:{authorization:'Bearer '+env.META_ACCESS_TOKEN,'content-type':'application/json'},signal:AbortSignal.timeout(7500),redirect:'error',body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:gigPilotTarget,...body})});
+ if(!response.ok){
+  const data=await response.json().catch(()=>({})),code=Number(data.error?.code);
+  return {status:'rejected',reason:'http_'+response.status+(Number.isSafeInteger(code)?'_meta_'+code:'')};
+ }
+ const data=await response.json(),id=String(data.messages?.[0]?.id||'');
+ return id&&id.length<=512?{status:'accepted',id}:{status:'uncertain',reason:'no_message_id'};
+}
+export function gigButtonsMessage(step){
+ if(!Number.isInteger(step)||step<1||step>5)throw Error('invalid step');
+ const [question,choices,labels]=gigButtonsQuestions[step-1];
+ return {type:'interactive',interactive:{type:'button',header:{type:'text',text:'ASSISTENTE ADMINISTRATIVO - GIG'},body:{text:'Questão '+step+' de 5\n\n'+question+'\n\n'+choices.map((v,i)=>'ABC'[i]+' — '+v).join('\n')},footer:{text:'Teste individual • escolha uma resposta'},action:{buttons:labels.map((title,i)=>({type:'reply',reply:{id:'gigbtn20261229:'+step+':'+'ABC'[i],title}}))}}};
+}
+async function gigButtonsDispatch(env,pool,step,fetcher){
+ let out;
+ try{out=await gigButtonsPost(env,gigButtonsMessage(step),fetcher);}
+ catch{out={status:'uncertain',reason:'send_or_persistence_unknown'};}
+ const status=out.status==='accepted'?'awaiting':out.status;
+ await pool.query("UPDATE romeu_gig_questionnaire_buttons SET status=$3,provider_id=$4,reason=$5,delivery=NULL,updated_at=now() WHERE test_key=$1 AND step=$2 AND status='sending'",[gigButtonsKey,step,status,out.id??null,out.reason??null]);
+ console.info('GIG BUTTON PILOT question '+step+' '+out.status+(out.reason?' '+out.reason:''));
+ return out.status;
+}
+export async function runGigButtonsPilot(env,pool,fetcher=fetch,now=Date.now()){
+ if(!pool||!gigButtonsEligible(env,now))return 'not_eligible';
+ await gigButtonsEnsure(pool);
+ // Only start after the previous real test was completed and the WhatsApp window is open.
+ const prev=await pool.query("SELECT EXISTS(SELECT 1 FROM romeu_gig_questionnaire_pilot WHERE test_key=$1 AND score IS NOT NULL AND provider_id IS NOT NULL AND updated_at>now()-interval '23 hours 55 minutes') AS eligible",[gigPilotKey]);
+ if(prev.rows[0]?.eligible!==true)return 'prior_test_unconfirmed';
+ const claim=await pool.query("INSERT INTO romeu_gig_questionnaire_buttons(test_key,step,status) VALUES($1,1,'sending') ON CONFLICT DO NOTHING RETURNING step",[gigButtonsKey]);
+ if(claim.rowCount!==1)return 'already_claimed';
+ return gigButtonsDispatch(env,pool,1,fetcher);
+}
+export async function gigButtonsReply(env,pool,from,message,fetcher=fetch,now=Date.now()){
+ if(!pool||!gigButtonsEligible(env,now)||from!==gigPilotTarget||message?.type!=='interactive'||message.interactive?.type!=='button_reply')return false;
+ const m=String(message.interactive.button_reply?.id||'').match(/^gigbtn20261229:([1-5]):([ABC])$/);
+ if(!m)return false;
+ const step=Number(m[1]),choice=m[2],contextId=String(message.context?.id||'');
+ // A tap is tied to the exact question message. Concurrent/stale taps cannot advance the quiz.
+ if(!contextId||contextId.length>512)return true;
+ await gigButtonsEnsure(pool);
+ const row=await pool.query("SELECT answers FROM romeu_gig_questionnaire_buttons WHERE test_key=$1 AND step=$2 AND status='awaiting' AND provider_id=$3",[gigButtonsKey,step,contextId]);
+ if(row.rowCount!==1)return true;
+ const previous=String(row.rows[0].answers||'');
+ if(previous.length!==step-1||!/^([ABC]*)$/.test(previous))return true;
+ const answers=previous+choice,last=step===5,score=last?[...answers].filter((x,i)=>x===gigButtonsQuestions[i][3]).length:null;
+ const claim=await pool.query("UPDATE romeu_gig_questionnaire_buttons SET answers=$4,step=$5,status=$6,score=$7,provider_id=NULL,delivery=NULL,updated_at=now() WHERE test_key=$1 AND step=$2 AND status='awaiting' AND provider_id=$3 AND answers=$8 RETURNING step",[gigButtonsKey,step,contextId,answers,step+1,last?'completed':'sending',score,previous]);
+ if(claim.rowCount!==1)return true;
+ if(!last){await gigButtonsDispatch(env,pool,step+1,fetcher);return true;}
+ // Score is committed before the single result notification, which is never auto-retried.
+ let out;
+ try{out=await gigButtonsPost(env,{type:'text',text:{preview_url:false,body:'🏆 Questionário concluído!\n\nResultado: '+score+'/5 ('+(score*20)+'%).\n'+(score===5?'✅ Habilitado para o sorteio (simulação).':'Obrigado por concluir o treinamento de teste.')+'\n\nEste teste individual não conta para o sorteio real.'}},fetcher);}
+ catch{out={status:'uncertain',reason:'result_delivery_unknown'};}
+ await pool.query("UPDATE romeu_gig_questionnaire_buttons SET result_status=$2,reason=$3,updated_at=now() WHERE test_key=$1 AND status='completed'",[gigButtonsKey,out.status,out.reason??null]);
+ console.info('GIG BUTTON PILOT completed; result '+out.status);
+ return true;
+}
+export async function gigButtonsReceipt(env,pool,status){
+ if(!pool||!gigPilotService(env)||String(status?.recipient_id||'').replace(/\D/g,'')!==gigPilotTarget||!status.id)return;
+ const next=String(status.status||'');
+ if(!['sent','delivered','read','failed'].includes(next))return;
+ await gigButtonsEnsure(pool);
+ // Out-of-order receipts cannot downgrade delivery; answer acceptance does not depend on receipt order.
+ await pool.query("UPDATE romeu_gig_questionnaire_buttons SET delivery=$3,updated_at=now() WHERE test_key=$1 AND provider_id=$2 AND (delivery IS NULL OR delivery='sent' AND $3 IN ('delivered','read','failed') OR delivery='delivered' AND $3='read')",[gigButtonsKey,String(status.id),next]);
+}
+
 export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAudio,think=conversationalReply}={}){
   const gig=store?.gigPool?gigRuntime(store.gigPool,phone=>env.GIG_ADMIN?phone===env.GIG_ADMIN:allowed.size===1&&allowed.has(phone)):null;
   const allowed=new Set((env.AUTHORIZED_NUMBERS||'').split(',').map(n=>n.replace(/\D/g,'')).filter(Boolean));
@@ -1701,9 +1783,13 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
       for(const s of (value.statuses||[]).slice(0,50)){
         if(store?.ile){try{await store.ile.receipt(s);}catch{errors++;}}
         if(store?.gigPool){try{await gigPilotReceipt(env,store.gigPool,s);}catch{console.warn('GIG questionnaire receipt unavailable');}}
+        if(store?.gigPool){try{await gigButtonsReceipt(env,store.gigPool,s);}catch{console.warn('GIG button receipt unavailable');}}
       }
       for(const m of (value.messages||[]).slice(0,20)){
         const from=String(m.from||'').replace(/\D/g,'');
+        if(m.type==='interactive'&&m.id&&store?.gigPool&&from===gigPilotTarget&&env.OUTBOUND_ENABLED==='true'&&ready()){
+          try{if(await gigButtonsReply(env,store.gigPool,from,m)){accepted++;continue;}}catch{errors++;console.warn('GIG button response unavailable');continue;}
+        }
         if(m.type==='text'&&m.id&&String(m.text?.body||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().replace(/\s+/g,' ').toUpperCase()==='SAIR ILE'){
           try{await cancelIleMember(env,from);accepted++;console.info('ILE opt-out processed');}
           catch{errors++;console.warn('ILE opt-out requires retry');}
@@ -1824,6 +1910,7 @@ if(process.argv[1]&&new URL(import.meta.url).pathname===process.argv[1]){
   startServer(env,{store});
   store?.ile.start();
   void runGigQuestionnairePilot(env,store?.gigPool).catch(()=>console.warn('GIG questionnaire pilot unavailable; no retry'));
+  void runGigButtonsPilot(env,store?.gigPool).catch(()=>console.warn('GIG button pilot unavailable; no retry'));
   // Fixed public probe only; never sends a WhatsApp message or uses private context.
   void publicLookup({kind:'news',topic:''}).then(rows=>console.info('ROMEU PUBLIC NEWS PROBE '+(rows.length?'OK '+rows.length:'EMPTY'))).catch(()=>console.warn('ROMEU PUBLIC NEWS PROBE UNAVAILABLE'));
 }
