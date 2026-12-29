@@ -1729,6 +1729,8 @@ export async function gigButtonsReceipt(env,pool,status){
 // One-shot preview for two named coordination contacts, explicitly authorized by the owner.
 // Separate from attendance and real prize-draw eligibility. Official Meta API enforces delivery.
 const gigTeamKey='gig-premiacao-coordenacao-2026-12-29';
+const gigTeamRetryKey=gigTeamKey+'-keyword-r1';
+const gigTeamKeywordTargets=Object.freeze({'5521988652854':true});
 const gigTeamStart=Date.parse('2026-12-29T17:03:00Z');
 const gigTeamSendEnd=Date.parse('2026-12-29T18:30:00Z');
 const gigTeamReplyEnd=Date.parse('2026-12-30T02:00:00Z');
@@ -1763,11 +1765,11 @@ async function gigTeamPost(env,from,body,fetcher){
  const data=await response.json(),id=String(data.messages?.[0]?.id||'');
  return id&&id.length<=512?{status:'accepted',id}:{status:'uncertain',reason:'no_message_id'};
 }
-async function gigTeamDispatch(env,pool,from,step,fetcher){
+async function gigTeamDispatch(env,pool,from,step,fetcher,key=gigTeamKey){
  let out;
  try{out=await gigTeamPost(env,from,gigTeamQuestion(step),fetcher);}
  catch{out={status:'uncertain',reason:'send_or_persistence_unknown'};}
- await pool.query("UPDATE romeu_gig_award_preview SET status=$4,provider_id=$5,reason=$6,delivery=NULL,updated_at=now() WHERE test_key=$1 AND recipient_hash=$2 AND step=$3 AND status='sending'",[gigTeamKey,gigTeamHash(from),step,out.status==='accepted'?'awaiting':out.status,out.id??null,out.reason??null]);
+ await pool.query("UPDATE romeu_gig_award_preview SET status=$4,provider_id=$5,reason=$6,delivery=NULL,updated_at=now() WHERE test_key=$1 AND recipient_hash=$2 AND step=$3 AND status='sending'",[key,gigTeamHash(from),step,out.status==='accepted'?'awaiting':out.status,out.id??null,out.reason??null]);
  console.info('GIG AWARD PREVIEW '+from.slice(-4)+' question '+step+' '+out.status+(out.reason?' '+out.reason:''));
  return out.status;
 }
@@ -1785,6 +1787,19 @@ export async function runGigTeamPreview(env,pool,fetcher=fetch,now=Date.now()){
  }
  return results;
 }
+export async function gigTeamKeyword(env,pool,from,message,fetcher=fetch,now=Date.now()){
+ if(!pool||!gigTeamEligible(env,now,true)||!Object.hasOwn(gigTeamKeywordTargets,from)||message?.type!=='text'||!message.id)return false;
+ const keyword=String(message.text?.body||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().replace(/\s+/g,' ').toUpperCase();
+ if(keyword!=='PREMIACAO GIG')return false;
+ const timestamp=Number(message.timestamp)*1000;
+ if(!Number.isFinite(timestamp)||timestamp<now-24*60*60*1000||timestamp>now+60000||!await gigTeamRegistered(pool,from))return true;
+ await gigTeamEnsure(pool);
+ const who=gigTeamHash(from);
+ // Preserve the known rejected attempt; only a fresh, voluntarily initiated keyword can claim one repeat.
+ const claim=await pool.query("INSERT INTO romeu_gig_award_preview(test_key,recipient_hash,step,status) SELECT $1,$2,1,'sending' WHERE EXISTS (SELECT 1 FROM romeu_gig_award_preview WHERE test_key=$3 AND recipient_hash=$2 AND step=1 AND status='rejected' AND reason='http_400_meta_131030') ON CONFLICT DO NOTHING RETURNING step",[gigTeamRetryKey,who,gigTeamKey]);
+ if(claim.rowCount===1)await gigTeamDispatch(env,pool,from,1,fetcher,gigTeamRetryKey);
+ return true;
+}
 export async function gigTeamReply(env,pool,from,message,fetcher=fetch,now=Date.now()){
  if(!pool||!gigTeamEligible(env,now)||!Object.hasOwn(gigTeamTargets,from)||message?.type!=='interactive'||message.interactive?.type!=='button_reply')return false;
  const m=String(message.interactive.button_reply?.id||'').match(/^gigprem20261229:([1-5]):([ABC])$/);
@@ -1792,18 +1807,20 @@ export async function gigTeamReply(env,pool,from,message,fetcher=fetch,now=Date.
  const step=Number(m[1]),choice=m[2],contextId=String(message.context?.id||''),who=gigTeamHash(from);
  if(!contextId||contextId.length>512||!await gigTeamRegistered(pool,from))return true;
  await gigTeamEnsure(pool);
- const row=await pool.query("SELECT answers FROM romeu_gig_award_preview WHERE test_key=$1 AND recipient_hash=$2 AND step=$3 AND status='awaiting' AND provider_id=$4",[gigTeamKey,who,step,contextId]);
+ const row=await pool.query("SELECT answers,test_key FROM romeu_gig_award_preview WHERE test_key IN ($1,$5) AND recipient_hash=$2 AND step=$3 AND status='awaiting' AND provider_id=$4",[gigTeamKey,who,step,contextId,gigTeamRetryKey]);
  if(row.rowCount!==1)return true;
+ const key=row.rows[0].test_key;
+ if(key!==gigTeamKey&&key!==gigTeamRetryKey)return true;
  const prev=String(row.rows[0].answers||'');
  if(prev.length!==step-1||!/^([ABC]*)$/.test(prev))return true;
  const answers=prev+choice,last=step===5,score=last?[...answers].filter((x,i)=>x===gigButtonsQuestions[i][3]).length:null;
- const claim=await pool.query("UPDATE romeu_gig_award_preview SET answers=$5,step=$6,status=$7,score=$8,provider_id=NULL,delivery=NULL,updated_at=now() WHERE test_key=$1 AND recipient_hash=$2 AND step=$3 AND status='awaiting' AND provider_id=$4 AND answers=$9 RETURNING step",[gigTeamKey,who,step,contextId,answers,step+1,last?'completed':'sending',score,prev]);
+ const claim=await pool.query("UPDATE romeu_gig_award_preview SET answers=$5,step=$6,status=$7,score=$8,provider_id=NULL,delivery=NULL,updated_at=now() WHERE test_key=$1 AND recipient_hash=$2 AND step=$3 AND status='awaiting' AND provider_id=$4 AND answers=$9 RETURNING step",[key,who,step,contextId,answers,step+1,last?'completed':'sending',score,prev]);
  if(claim.rowCount!==1)return true;
- if(!last){await gigTeamDispatch(env,pool,from,step+1,fetcher);return true;}
+ if(!last){await gigTeamDispatch(env,pool,from,step+1,fetcher,key);return true;}
  let out;
  try{out=await gigTeamPost(env,from,{type:'text',text:{preview_url:false,body:'🎊 PARABÉNS, '+gigTeamTargets[from].split(' ')[0].toUpperCase()+'! 🎊\n\n🏆 DESAFIO GIG CONCLUÍDO\n🏅 '+score+' de 5 acertos\n⭐ '+(score*20)+'% de aproveitamento\n\n'+(score===5?'🎟️ HABILITADO PARA O SORTEIO (SIMULAÇÃO)':'✨ Obrigado por participar do teste!')+'\n\nTeste exclusivo da Coordenação. Não constitui participação no sorteio real.'}},fetcher);}
  catch{out={status:'uncertain',reason:'result_delivery_unknown'};}
- await pool.query("UPDATE romeu_gig_award_preview SET result_status=$3,reason=$4,updated_at=now() WHERE test_key=$1 AND recipient_hash=$2 AND status='completed'",[gigTeamKey,who,out.status,out.reason??null]);
+ await pool.query("UPDATE romeu_gig_award_preview SET result_status=$3,reason=$4,updated_at=now() WHERE test_key=$1 AND recipient_hash=$2 AND status='completed'",[key,who,out.status,out.reason??null]);
  console.info('GIG AWARD PREVIEW '+from.slice(-4)+' completed; result '+out.status);
  return true;
 }
@@ -1813,7 +1830,7 @@ export async function gigTeamReceipt(env,pool,status){
  const next=String(status.status||'');if(!['sent','delivered','read','failed'].includes(next))return;
  const code=Number(status.errors?.[0]?.code),reason=next==='failed'?(Number.isSafeInteger(code)?'meta_'+code:'provider_failed'):null;
  await gigTeamEnsure(pool);
- await pool.query("UPDATE romeu_gig_award_preview SET delivery=$4,reason=COALESCE($5,reason),updated_at=now() WHERE test_key=$1 AND recipient_hash=$2 AND provider_id=$3 AND (delivery IS NULL OR delivery='sent' AND $4 IN ('delivered','read','failed') OR delivery='delivered' AND $4='read')",[gigTeamKey,gigTeamHash(from),String(status.id),next,reason]);
+ await pool.query("UPDATE romeu_gig_award_preview SET delivery=$4,reason=COALESCE($5,reason),updated_at=now() WHERE test_key IN ($1,$6) AND recipient_hash=$2 AND provider_id=$3 AND (delivery IS NULL OR delivery='sent' AND $4 IN ('delivered','read','failed') OR delivery='delivered' AND $4='read')",[gigTeamKey,gigTeamHash(from),String(status.id),next,reason,gigTeamRetryKey]);
 }
 
 export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAudio,think=conversationalReply}={}){
@@ -1878,6 +1895,9 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
       }
       for(const m of (value.messages||[]).slice(0,20)){
         const from=String(m.from||'').replace(/\D/g,'');
+        if(m.type==='text'&&m.id&&store?.gigPool&&Object.hasOwn(gigTeamKeywordTargets,from)&&env.OUTBOUND_ENABLED==='true'&&ready()){
+          try{if(await gigTeamKeyword(env,store.gigPool,from,m)){accepted++;continue;}}catch{errors++;console.warn('GIG award keyword unavailable');continue;}
+        }
         if(m.type==='interactive'&&m.id&&store?.gigPool&&Object.hasOwn(gigTeamTargets,from)&&env.OUTBOUND_ENABLED==='true'&&ready()){
           try{if(await gigTeamReply(env,store.gigPool,from,m)){accepted++;continue;}}catch{errors++;console.warn('GIG award answer unavailable');continue;}
         }
