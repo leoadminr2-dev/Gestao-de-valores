@@ -411,9 +411,11 @@ export async function sendToMeta(env,to,body,messageId,fetcher=fetch){
   try{
     const response=await fetcher('https://graph.facebook.com/'+(env.GRAPH_API_VERSION||'v24.0')+'/'+encodeURIComponent(env.META_PHONE_NUMBER_ID)+'/messages',{
       method:'POST',headers:{authorization:'Bearer '+env.META_ACCESS_TOKEN,'content-type':'application/json'},
-      body:JSON.stringify({messaging_product:'whatsapp',to,type:'text',context:{message_id:messageId},text:{preview_url:false,body:body.slice(0,3500)}}),signal:abort.signal});
-    if(!response.ok)throw Error('Meta rejected reply: HTTP '+response.status);
-    return {sent:true};
+      body:JSON.stringify({messaging_product:'whatsapp',to,...(messageId?{context:{message_id:messageId}}:{}),...(typeof body==='object'&&body?.interactive?{type:'interactive',interactive:body.interactive}:{type:'text',text:{preview_url:false,body:String(body).slice(0,3500)}})}),signal:abort.signal});
+    const data=typeof response.json==='function'?await response.json().catch(()=>({})):{};
+    if(!response.ok){const code=Number(data?.error?.code);throw Error('Meta rejected reply: HTTP '+response.status+(Number.isSafeInteger(code)?' / code '+code:''));}
+    const providerId=String(data?.messages?.[0]?.id||'');
+    return {sent:true,providerId:providerId.length>512?'':providerId};
   }finally{clearTimeout(timer);}
 }
 const gigRuntime=(()=>{
@@ -627,16 +629,22 @@ function autoApply(s,p,by,who,from,now,owner=false){
   }
   explicit.add(r.id);planned.set(r.id,item.code);const detail=details.get(r.id)||{};details.set(r.id,{hours:item.hours||detail.hours||'',scale:item.scale||detail.scale||'',identitySafe:nameWords(personName(item.name)).length>=2||detail.identitySafe===true});
  }
- const changed={},maps={};
- for(const turn of p.scopeTurns){const k=keyOf(day,turn);maps[turn]={...(s.done[k]?.map||{})}}
+ const changed={},maps={},nominals={};
+ for(const turn of p.scopeTurns){const k=keyOf(day,turn);maps[turn]={...(s.done[k]?.map||{})};nominals[turn]={...(s.done[k]?.nominal||{})}}
  for(const r of rows.filter(relevant)){
   const {entry,code:prior}=status(r),named=explicit.has(r.id),code=planned.get(r.id);
   if(blocked.has(r.id))continue;
   if(review[r.id]&&!named)continue;
   if(r.manual?.[day]){if(named&&prior!==code){note(r.name,'apontamento da gestão preservado');follow.push({kind:'protected',id:r.id,name:r.name,code})}continue}
   if(entry&&!p.scopeTurns.includes(entry.turn)){if(named&&prior!==code)note(r.name,'registro de outro turno preservado');continue}
-  if(prior&&!manualCodes.has(prior)&&(!named||prior!==code)){if(named){note(r.name,'ocorrência existente preservada');follow.push({kind:'protected',id:r.id,name:r.name,code})}continue}
+  // A nominal correction of an earlier automatic occurrence from the
+  // same supervisor is authoritative. Do not overwrite management or known
+  // protected employment/vacation records, nor a different sender's report.
+  const sameSupervisorCorrection=named&&code!=='P'&&prior==='SUS'&&entry?.actor===who&&p.scopeTurns.includes(entry.turn)&&details.get(r.id)?.identitySafe===true;
+  if(prior&&!manualCodes.has(prior)&&(!named||prior!==code)&&!sameSupervisorCorrection){if(named){note(r.name,'ocorrência existente preservada');follow.push({kind:'protected',id:r.id,name:r.name,code})}continue}
   let next=code;
+  const date=s.month+'-'+String(day).padStart(2,'0');
+  if(!next&&/^20\d{2}-\d{2}-\d{2}$/.test(r.vacationThrough||'')&&date<=r.vacationThrough&&!prior)next='FE';
   if(!next&&p.complete&&!needsComplete){
    if(!guideScheduled(r)||r.missing||guidePriorProtected(s,r,day))continue;
    if(clean(r.scale)==='12X36'&&r.parity!==p.parity)next='FO';
@@ -647,6 +655,10 @@ function autoApply(s,p,by,who,from,now,owner=false){
   if(!next)continue;
   const detail=details.get(r.id)||{},knownHours=r.daySchedule?.[day]?.hours||r.hours||'',hoursConflict=detail.hours&&((knownHours&&reportedHours(knownHours)!==detail.hours)||guideHourShiftConflict(detail.hours,r.turn)),scaleConflict=detail.scale&&detail.scale!==clean(r.scale),parityConflict=next==='P'&&clean(r.scale)==='12X36'&&['PAR','IMPAR'].includes(r.parity)&&r.parity!==p.parity;
   if(named&&next==='P'&&(entry||prior==='FN')&&prior!=='P'){
+   // A roster/coverage line never overrides an explicit absence already
+   // supplied by the same supervisor (FO/FN/FJ). A true discrepancy across
+   // senders or lack of nominal provenance still receives a confirmation.
+   if(entry?.actor===who&&entry.nominal?.[r.id]===prior&&['FN','FO','FJ','SUS'].includes(prior))continue;
    note(r.name,'conflito com ocorrência já informada');review[r.id]='Ocorrências divergentes';follow.push({kind:'person',id:r.id,name:r.name,stage:'status'});continue;
   }
   if(named&&next==='P'){
@@ -664,14 +676,15 @@ function autoApply(s,p,by,who,from,now,owner=false){
   if(named&&detail.hours){r.daySchedule??={};r.daySchedule[day]={...(r.daySchedule[day]||{}),scale:r.scale,parity:r.parity,hours:detail.hours,turn:r.turn,by,time:now};}
   if(named&&next!=='P')delete review[r.id];
   // Use the actual roster's turn, not the forwarded message's label.
-  for(const turn of p.scopeTurns)if(turn!==r.turn)delete maps[turn][r.id];
+  for(const turn of p.scopeTurns)if(turn!==r.turn){delete maps[turn][r.id];delete nominals[turn][r.id]}
   maps[r.turn][r.id]=next;
+  if(named)nominals[r.turn][r.id]=next;
   if(prior!==next||!entry)changed[r.id]=next;
  }
  for(const turn of p.scopeTurns){
   const key=keyOf(day,turn),map=maps[turn];if(!Object.keys(map).length)continue;
   const summary=day+'/'+s.month.slice(5)+' • '+turn+'\nPresenças '+count(map,'P')+' • Faltas '+count(map,'FN')+' • Folgas '+count(map,'FO');
-  s.done[key]={...s.done[key],key,day,turn,map,summary,by,actor:who,from,time:now};
+  s.done[key]={...s.done[key],key,day,turn,map,nominal:nominals[turn],summary,by,actor:who,from,time:now};
  }
  ;(s.audit??=[]).push({month:s.month,key:day+'-'+p.scope,by,time:now,action:'Informativo automático',changed:Object.keys(changed).length});
  const ticket=hash('auto|'+s.month+'|'+day+'|'+p.scope);
@@ -729,14 +742,17 @@ function guideForRow(s,g,t,r,code,knownOld=null){
  if(s.closed?.[t.day])return false;
  const old=knownOld||coverage9(s,t.day).list.find(x=>x.id===r.id);
  if(r.manual?.[t.day]&&old?.code!==code)return false;
- if(old?.code&&!['P','FN','FO'].includes(old.code)&&old.code!==code)return false;
+ if(old?.code&&!['P','FN','FO'].includes(old.code)&&old.code!==code){
+  const entry=Object.values(s.done||{}).find(v=>v.day===t.day&&Object.hasOwn(v.map,r.id));
+  if(!(t.kind==='identity'&&old.code==='SUS'&&['FN','FJ','FO'].includes(code)&&entry?.actor===group.actor&&group.turns.includes(entry.turn)))return false;
+ }
  if(old?.why==='Dois turnos confirmados')return false;
  const elsewhere=Object.values(s.done).find(v=>v.day===t.day&&Object.hasOwn(v.map,r.id)&&!group.turns.includes(v.turn));
  if(elsewhere)return false;
  if(!r.manual?.[t.day]){
   let key=keyOf(t.day,r.turn),v=s.done[key]??={key,day:t.day,turn:r.turn,map:{},by:g.by,actor:group.actor,from:g.from,time:Date.now()};
-  for(const q of Object.values(s.done))if(q.day===t.day&&q.turn!==r.turn&&group.turns.includes(q.turn))delete q.map[r.id];
-  v.map[r.id]=code;v.time=Date.now();v.by=g.by;
+  for(const q of Object.values(s.done))if(q.day===t.day&&q.turn!==r.turn&&group.turns.includes(q.turn)){delete q.map[r.id];if(q.nominal)delete q.nominal[r.id];}
+  v.map[r.id]=code;if(t.kind==='identity'||t.stage==='status'||t.stage==='otherStatus'){v.nominal??={};v.nominal[r.id]=code}v.time=Date.now();v.by=g.by;
   v.summary=t.day+'/'+s.month.slice(5)+' • '+r.turn+'\nPresenças '+count(v.map,'P')+' • Faltas '+count(v.map,'FN')+' • Folgas '+count(v.map,'FO');
  }
  if(s.autoReview?.[t.day])delete s.autoReview[t.day][r.id];
@@ -921,6 +937,54 @@ function inReview(g,t){
   guideIssueSync(s,g);
   return '✅ '+applied+' registro(s) confirmado(s) de uma vez.'+(applied!==plans.length?' Os demais continuam em revisão.':'')+'\n\n'+guidePrompt(s,g);
  }
+// Options are generated from the exact current guide stage, scoped to the
+// authenticated sender. A stale button can never answer the next employee.
+function guideFormSpec(s,g){
+ const t=g?.tasks?.[0];
+ if(!t||g.month!==s.month||g.promptKey!==t.key||!inReview(g,t)||s.closed?.[t.day])return null;
+ const yn=[['1','Sim'],['2','Não'],['PULAR','Manter pendência']];
+ const options={
+  identity:yn,notTeam:yn,scaleConfirm:yn,parityConfirm:yn,hoursConfirm:yn,statusConfirm:yn,complete:yn,
+  name:[['2','Não pertence ao efetivo'],['PULAR','Manter pendência']],
+  scaleChoice:[['1','12×36'],['2','5×2'],['3','6×1'],['4','6×2'],['PULAR','Manter pendência']],
+  parityChoice:[['1','Par'],['2','Ímpar'],['PULAR','Manter pendência']],
+  hoursChoice:[['1','06h–18h'],['2','18h–06h'],['PULAR','Manter pendência']],
+  turnChoice:[...guideGroup(g,t)?.turns.map(x=>({MANHA:['1','Manhã'],TARDE:['2','Tarde'],NOITE:['3','Noite']}[x])).filter(Boolean)||[],['PULAR','Manter pendência']],
+  status:[['1','P • Presença'],['2','FO • Folga'],['3','FN • Falta'],['4','FJ • Atestado'],['5','Outra situação'],['PULAR','Manter pendência']],
+  otherStatus:[['1','FE • Férias'],['2','IN • INSS'],['3','SUS • Suspensão'],['4','DH • Declaração'],['5','NI • Não iniciado'],['6','DES • Desligado'],['PULAR','Manter pendência']],
+  protected:[['1','Manter o registro'],['2','Encaminhar à gestão']]
+ }[t.stage];
+ if(!options||options.length<2)return null;
+ const binding=hash(JSON.stringify([s.month,s.version,g.from,g.stamp,t.key,t.stage,t.id,t.index,t.candidates,t.code,t.reportHours,t.reportScale])).slice(0,24);
+ return {binding,options};
+}
+function guideFormCommand(s,g,id){
+ const spec=guideFormSpec(s,g),match=String(id).match(/^gigfreq:([0-9a-f]{24}):([1-6]|PULAR)$/);
+ if(!spec||!match||spec.binding!==match[1]||!spec.options.some(x=>x[0]===match[2]))return null;
+ return match[2];
+}
+function guideFormPayload(s,g,answer){
+ const spec=guideFormSpec(s,g);
+ if(!spec||typeof answer!=='string'||!answer.includes('FECHAMENTO BLOQUEADO'))return null;
+ // Preserve verbal context of the current question, not a truncated batch list.
+ const core=answer.length<=1000?answer:answer.split('\n\n⚡ Resolver em bloco')[0];
+ const loc=core.lastIndexOf('📋 ');
+ const body=core.length<=1000?core:loc>=0?core.slice(loc):core;
+ if(body.length>1000||!body.trim())return null;
+ const rows=spec.options.map(([value,title])=>({id:'gigfreq:'+spec.binding+':'+value,title}));
+ const interactive=rows.length<=3&&rows.every(r=>r.title.length<=20)?
+  {type:'button',body:{text:body},action:{buttons:rows.map(reply=>({type:'reply',reply}))}}:
+  {type:'list',body:{text:body},action:{button:'Responder',sections:[{title:'Selecione uma opção',rows}]}};
+ return {interactive};
+}
+function guideSubmissionStatus(s,g,key){
+ const group=g.groups?.[key];
+ if(!group)return {open:0,left:0,complete:false};
+ const all=Object.values(s.guides||{}).filter(x=>x.month===s.month).flatMap(x=>[...(x.tasks||[]),...(x.deferred||[])]);
+ const open=all.filter(t=>t.day===group.day&&t.scope===group.scope).length;
+ const left=coverage9(s,group.day).list.filter(r=>group.turns.includes(r.turn)&&r.why).length;
+ return {open,left,complete:group.complete===true&&open===0&&left===0};
+}
 function guidePrompt(s,g){
  const initial=g.tasks.length+g.deferred.length;
  const keep=t=>!reconciledIdentity(s,g,t);
@@ -937,7 +1001,7 @@ function guidePrompt(s,g){
   if(g.tasks[0]!==t)continue;
   if(t.stage==='name'&&!t.suggested&&!(t.candidates?.length)){t.suggested=true;const found=suggestedNames(s.rows.filter(r=>guideActive(r,t.day)&&group.turns.includes(r.turn)),t.name);if(found.length){t.candidates=found.map(r=>r.id);t.index=0;t.stage='identity'}}
   if(t.stage==='done'){g.tasks.shift();continue}
-  let r=s.rows.find(x=>x.id===t.id),name=r?.name||t.name||'Colaborador',day=t.day+'/'+s.month.slice(5),head='📋 '+day+' • '+(t.scope==='DIA'?'Diurno':t.scope==='NOITE'?'Noturno':t.scope)+'\nPendências neste turno: '+[...g.tasks,...g.deferred].filter(x=>x.day===t.day&&x.scope===t.scope).length+'\n\n',q='';
+  let r=s.rows.find(x=>x.id===t.id),name=r?.name||t.name||'Colaborador',day=t.day+'/'+s.month.slice(5),head='📋 '+day+' • '+(t.scope==='DIA'?'Diurno':t.scope==='NOITE'?'Noturno':t.scope)+'\n🟠 RECEBIDO • FECHAMENTO BLOQUEADO\nPendências neste turno: '+[...g.tasks,...g.deferred].filter(x=>x.day===t.day&&x.scope===t.scope).length+'\n\n',q='';
   if(t.stage==='identity'){
    const c=s.rows.find(x=>x.id===t.candidates[t.index||0]);
    if(!c||!guideActive(c,t.day)){t.stage='name';continue}
@@ -960,7 +1024,11 @@ function guidePrompt(s,g){
   guideIssueSync(s,g);g.promptKey=t.key;return head+q+guideOfferBatch(s,g,t);
  }
  guideIssueSync(s,g);
- return g.deferred.length?'⚠️ '+g.deferred.length+' pendência(s) ainda aguardam informação. Quando souber, envie CONTINUAR GIG. Nenhum registro foi inventado.':'✅ Todas as pendências desta conferência foram respondidas. Consulte o painel para conferir os demais turnos do dia.';
+ const keys=g.reviewKeys||Object.keys(g.groups||{});
+ const states=keys.map(k=>guideSubmissionStatus(s,g,k));
+ if(g.deferred.length)return '🟠 ENTREGA EM ABERTO • '+g.deferred.length+' pendência(s) aguardam informação. Envie CONTINUAR GIG para resolver. Nenhum registro foi inventado.';
+ if(states.length&&states.every(x=>x.complete))return '✅ EFETIVO DO TURNO CONCLUÍDO • zero pendências. O fechamento do dia depende também dos demais turnos.';
+ return '🟠 CONFERÊNCIA EM ABERTO • Ainda há registros ou informações a validar. Envie CONTINUAR GIG ou confira a Central de pendências. O fechamento não foi autorizado.';
 }
 function guideAfterScale(s,g,t,r){
  if(t.scale!=='12X36')t.parity='';
@@ -1224,8 +1292,8 @@ function guideReminder(s,who,g,admin,now,hour){
  const scopes=guideScope(role,false);
  if(!shiftOnDuty(operationalScope(role),hour))return null;
  const age=now-Number(g.stamp)*1000;
- if(!Number.isFinite(age)||age<30*60000||age>=23*3600000)return null;
- if(g.reminder?.at&&now-g.reminder.at<60*60000)return null;
+ if(!Number.isFinite(age)||age<15*60000||age>=23*3600000)return null;
+ if(g.reminder?.at&&now-g.reminder.at<30*60000)return null;
  const groups=new Map(),coverage=new Map();
  for(const t of [...(g.tasks||[]),...(g.deferred||[])]){
   const group=guideGroup(g,t);
@@ -1243,7 +1311,7 @@ function guideReminder(s,who,g,admin,now,hour){
  const list=[...groups].sort((a,b)=>Number(a[0].split('|')[0])-Number(b[0].split('|')[0]));
  const count=list.reduce((n,[,items])=>n+items.size,0);
  const lines=list.map(([key,items])=>{const [day,scope]=key.split('|');return day+'/'+s.month.slice(5)+' • '+(label[scope]||scope)+': '+items.size+' pendência(s)'});
- return {id:who,from:g.from,at:now,count,body:'⚠️ ASSISTENTE ADMINISTRATIVO – GIG\n'+count+' pendência(s) aguardam sua confirmação.\n'+lines.join('\n')+'\n\nPrecisamos concluir a frequência sem pendências. Responda CONTINUAR GIG para retomar a conferência, inclusive os itens adiados. O turno não será considerado concluído até resolver as divergências.'};
+ return {id:who,from:g.from,at:now,count,body:'⚠️ ASSISTENTE ADMINISTRATIVO – GIG\nENTREGA EM ABERTO • '+count+' pendência(s) aguardam sua confirmação.\n'+lines.join('\n')+'\n\nPrecisamos concluir a frequência sem pendências. Toque em Resolver pendências ou responda CONTINUAR GIG para retomar. O turno não será considerado concluído até resolver as divergências.'};
 }
 function gigRuntime(pool,admin){
  let setup
@@ -1286,7 +1354,7 @@ function gigRuntime(pool,admin){
    await c.query('COMMIT');return result
   }catch(e){await c.query('ROLLBACK');throw e}finally{c.release()}
  }
- async function message(from,id,text,stamp){
+ async function message(from,id,text,stamp,formId=null){
   let t=clean(text),who=hash(from),mid=hash(id),now=Date.now()
   return tx(s=>{
    let owner=admin(from),role=owner?{name:'Gestão'}:s.people[who]
@@ -1295,6 +1363,16 @@ function gigRuntime(pool,admin){
    if(!owner&&Object.keys(s.seen).length>3000)return null;let reply='',pending=s.pending[who]
    const shift=shiftAnswer(text),waiting=s.shiftRequests[who]
    const current=s.guides?.[who],task=current?.tasks?.[0]
+   if(formId){
+    if(!known||userRole(s,who)==='VISITANTE')return null;
+    const selected=formId==='gigfreq:resume'?'CONTINUAR GIG':guideFormCommand(s,current,formId);
+    if(!selected||pending?.change){
+     const refreshed=current?'Esta opção ficou desatualizada. Confira a pergunta atual antes de responder.\n\n'+guidePrompt(s,current):'Não há conferência ativa. Envie CONTINUAR GIG.';
+     if(current)current.lastReply={text:refreshed.slice(0,4000),time:now};
+     s.seen[mid]={reply:refreshed,exp:now+86400000};return refreshed;
+    }
+    text=selected;t=clean(selected);
+   }
    const bare=plainPerson(t)&&!guideText(t)&&!query9(t)&&!['PAINEL GIG','RESUMO GIG','ATIVAR ALERTAS GIG','PARAR ALERTAS GIG'].includes(t)&&!/^CORRIGIR /.test(t)
    if(bare&&!(shift&&waiting)&&!/(?:EFETIVO OPERACIONAL|INFORMATIVO OPERACIONAL)/.test(t)){
     if(!known||pending?.change||current?.month!==s.month||!['identity','name'].includes(task?.stage))return null
@@ -1617,12 +1695,16 @@ function gigRuntime(pool,admin){
        return guideReminder(s,p.id,{...g,reminder:null},admin,Date.now(),+local().slice(11,13))||null;
       });
       if(!stillOpen)status='cancelled';
-      else {const result=await send(p.from,stillOpen.body);status=result?.skipped?'skipped':'accepted';}
-     }catch{console.warn('GIG pending reminder unavailable')}
-     await tx(s=>{const g=s.guides?.[p.id];if(g?.reminder?.at!==p.at)return null;g.reminder.status=status;g.reminder.finishedAt=Date.now();return true});
+      else {const result=await send(p.from,{interactive:{type:'button',body:{text:stillOpen.body},action:{buttons:[{type:'reply',reply:{id:'gigfreq:resume',title:'Resolver pendências'}}]}}});status=result?.skipped?'skipped':result?.providerId?'accepted':'uncertain';p.providerId=result?.providerId||null;}
+     }catch(e){const reason=String(e?.message||'').match(/Meta rejected reply: HTTP \d+(?: \/ code \d+)?/);console.warn('GIG pending reminder unavailable'+(reason?' '+reason[0]:''))}
+     await tx(s=>{const g=s.guides?.[p.id];if(g?.reminder?.at!==p.at)return null;g.reminder.status=status;g.reminder.providerId=p.providerId||null;g.reminder.finishedAt=Date.now();return true});
     }
  }
- return {shiftAnswer,query:query9,guide:txt=>guideText(clean(txt))||plainPerson(clean(txt)),tick,message,api,sent:id=>tx(s=>{let v=s.seen[hash(id)];if(v){v.sent=true;delete v.reply}return true})}
+ return {shiftAnswer,query:query9,guide:txt=>guideText(clean(txt))||plainPerson(clean(txt)),tick,message,api,
+  form:(from,answer)=>tx(s=>{const g=s.guides?.[hash(from)];return g?.lastReply?.text===String(answer).slice(0,4000)?guideFormPayload(s,g,answer):null}),
+  sent:(id,from,result)=>tx(s=>{let v=s.seen[hash(id)],g=from?s.guides?.[hash(from)]:null;if(v){v.sent=true;if(g&&g.lastReply?.text===String(v.reply).slice(0,4000))g.lastDispatch={at:Date.now(),status:result?.providerId?'accepted':'uncertain',providerId:result?.providerId||null};delete v.reply}return true}),
+  receipt:r=>tx(s=>{if(!r?.id||!['delivered','read','failed'].includes(r.status))return null;let changed=false;for(const g of Object.values(s.guides||{}))for(const item of [g.lastDispatch,g.reminder])if(item?.providerId===r.id){if(item.status==='read'||item.status==='delivered'&&r.status==='failed')continue;item.status=r.status;item.receiptAt=Date.now();changed=true;}return changed?true:null})
+ }
 }
 return gigRuntime})();
 // One-time, owner-authorized GIG questionnaire test. No employee data or attendance writes.
@@ -2202,6 +2284,7 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
       if(value.metadata?.phone_number_id!==env.META_PHONE_NUMBER_ID){ignored++;continue;}
       for(const s of (value.statuses||[]).slice(0,50)){
         if(store?.ile){try{await store.ile.receipt(s);}catch{errors++;}}
+        if(gig){try{await gig.receipt(s);}catch{console.warn('GIG frequency receipt unavailable');}}
         if(store?.gigPool){try{await gigPilotReceipt(env,store.gigPool,s);}catch{console.warn('GIG questionnaire receipt unavailable');}}
         if(store?.gigPool){try{await gigButtonsReceipt(env,store.gigPool,s);}catch{console.warn('GIG button receipt unavailable');}}
         if(store?.gigPool){try{await gigTeamReceipt(env,store.gigPool,s);}catch{console.warn('GIG award receipt unavailable');}}
@@ -2226,17 +2309,19 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
           try{const result=await gigPilotAnswer(env,store.gigPool,from,m.text?.body);if(result!==null){if(result)await send(env,from,result,m.id);accepted++;continue;}}
           catch{errors++;console.warn('GIG questionnaire answer unavailable');continue;}
         }
-        if(gig&&m.type==='text'&&m.id&&/^\d{8,16}$/.test(from)&&env.OUTBOUND_ENABLED==='true'&&ready()){
+        const frequencyFormId=m.type==='interactive'?String(m.interactive?.button_reply?.id||m.interactive?.list_reply?.id||''):'';
+        const frequencyForm=/^gigfreq:(?:resume|[0-9a-f]{24}:(?:[1-6]|PULAR))$/.test(frequencyFormId);
+        if(gig&&(m.type==='text'||frequencyForm)&&m.id&&/^\d{8,16}$/.test(from)&&env.OUTBOUND_ENABLED==='true'&&ready()){
           const body=m.text?.body||'',tag=packageNorm(body).replace(/[*_]/g,'').trim();
           const report=/\befetivo\s+total\s+de\s+colaboradores\b/.test(tag)&&/\b\d{1,2}\/\d{1,2}\/(?:20\d{2}|\d{2})\b/.test(tag)&&/\b(?:faltas?|folgas?|atestados?)\b/.test(tag)||/(?:informativo operacional|efetivo operacional|turno\s+(?:tarde|manha|noite|madrugada|diurno|noturno))/.test(tag)&&/\b(?:faltas?|folgas?|atestados?|efetivo operacional)\b/.test(tag);
-          if(report||gig.shiftAnswer(body)||gig.query(body)||gig.guide(body)||tag.startsWith('resumo gig ')||/^corrigir .*para (atestado|fj)/.test(tag)||['sim','corrigir','painel gig','resumo gig','ativar alertas gig','parar alertas gig'].includes(tag)){
+          if(frequencyForm||report||gig.shiftAnswer(body)||gig.query(body)||gig.guide(body)||tag.startsWith('resumo gig ')||/^corrigir .*para (atestado|fj)/.test(tag)||['sim','corrigir','painel gig','resumo gig','ativar alertas gig','parar alertas gig'].includes(tag)){
             try{
-              const answer=await gig.message(from,m.id,body,Number(m.timestamp)||0);
-              if(answer!==null||report){
-                if(answer){await send(env,from,answer,m.id);await gig.sent(m.id)}
+              const answer=await gig.message(from,m.id,body,Number(m.timestamp)||0,frequencyForm?frequencyFormId:null);
+              if(answer!==null||report||frequencyForm){
+                if(answer){const form=await gig.form(from,answer);const result=await send(env,from,form||answer,m.id);if(result?.skipped)throw Error('Outbound disabled');await gig.sent(m.id,from,result)}
                 accepted++;continue
               }
-            }catch{errors++;console.warn('GIG request requires retry');continue}
+            }catch(e){errors++;const reason=String(e?.message||'').match(/Meta rejected reply: HTTP \d+(?: \/ code \d+)?/);console.warn('GIG request requires retry'+(reason?' '+reason[0]:''));continue}
           }
         }
         // A registered Ilê member may receive only the welcome message, never private assistant access.
