@@ -1197,6 +1197,9 @@ function revise(s,p,by){
 }
 function gigRuntime(pool,admin){
  let setup
+ const panelAllowed=(s,who)=>!!(s.people[who]||s.panelPeople?.[who]);
+ const sessionRecord=(s,token)=>/^[a-f0-9]{64}$/.test(token||'')?s.sessions[hash(token)]:null;
+ const sessionAllowed=(s,rec)=>!!(rec&&rec.exp>Date.now()&&(rec.owner||panelAllowed(s,rec.who)));
  async function tx(fn){
   if(!setup)setup=pool.query("CREATE TABLE IF NOT EXISTS romeu_gig_v3 (id int PRIMARY KEY, state jsonb NOT NULL)").then(()=>pool.query("INSERT INTO romeu_gig_v3 VALUES(1,'{}') ON CONFLICT DO NOTHING")).catch(e=>{setup=null;throw e})
   await setup
@@ -1207,6 +1210,7 @@ function gigRuntime(pool,admin){
    for(let k of ['done','shiftRequests','pending','seen','admins','sessions','codes','people','archives'])s[k]??={}
    for(let k of ['shiftRequests','pending','seen','sessions','codes'])for(let [id,v] of Object.entries(s[k]))if(v.exp<Date.now())delete s[k][id]
    for(let k of ['aliases','issues','notify'])s[k]??={}
+   if(!s.panelPeople)s.panelPeople={'51d3c40fdaf8cb0707fb268a3b6399d511d1a94121d0d6d39a251907d614d865':{name:'Germano Predial',end:'0629'}};
    let current=local().slice(0,7)
    if(s.month&&s.month<current){archive(s);s.month=current;s.roll=true;s.rows=s.rows.map(r=>({...r,manual:{},daySchedule:{},exitDay:r.exitDay?1:undefined,start:1,days:Array(31).fill(''),parity:r.parity==='PAR'||r.parity==='IMPAR'?'?':r.parity}))}
    let result=await fn(s,c)
@@ -1236,7 +1240,13 @@ function gigRuntime(pool,admin){
    }
    try{
     if(known&&s.notify[who])s.notify[who].last=now
-    if(known&&/^(?:CONTINUAR GIG|REVISAR GIG(?: \d{1,2}\/\d{1,2}(?:\/\d{4})?)?)$/.test(t)){assert(s.month&&!s.roll,'Confira o mês aberto.');reply=guideRestart(s,role,owner,who,from,t,stamp)}else if(guideText(t)&&known&&s.guides?.[who]?.month===s.month&&s.guides[who].tasks.length&&!pending?.change){const g=s.guides[who],group=guideGroup(g,g.tasks[0]);assert(group&&(owner||group.turns.every(turn=>guideScope(role,owner).includes(turn))),'Este turno não está no seu cadastro.');reply=guideAnswer(s,g,t,stamp,bare)}else if(guideText(t)&&!['SIM'].includes(t)&&!pending){return null}else if(query9(t)){reply=owner?answer9(s,t):'Consulta restrita à gestão.'}else if(t.startsWith('RESUMO GIG')||t==='ATIVAR ALERTAS GIG'||t==='PARAR ALERTAS GIG'){
+    if(t==='PAINEL GIG'){
+     if(!owner&&!panelAllowed(s,who))return 'Painel completo disponível somente para contatos cadastrados pela gestão.';
+     const ticket=crypto.randomBytes(32).toString('hex');
+     for(const [key,record] of Object.entries(s.codes))if(record.who===who)delete s.codes[key];
+     s.codes[hash(ticket)]={who,owner,exp:now+15*60*1000};
+     reply='ASSISTENTE ADMINISTRATIVO - GIG\nAcesse o painel completo pelo seu link pessoal (válido por 15 minutos). Não compartilhe.\n'+origin+'/#acesso='+ticket;
+    }else if(known&&/^(?:CONTINUAR GIG|REVISAR GIG(?: \d{1,2}\/\d{1,2}(?:\/\d{4})?)?)$/.test(t)){assert(s.month&&!s.roll,'Confira o mês aberto.');reply=guideRestart(s,role,owner,who,from,t,stamp)}else if(guideText(t)&&known&&s.guides?.[who]?.month===s.month&&s.guides[who].tasks.length&&!pending?.change){const g=s.guides[who],group=guideGroup(g,g.tasks[0]);assert(group&&(owner||group.turns.every(turn=>guideScope(role,owner).includes(turn))),'Este turno não está no seu cadastro.');reply=guideAnswer(s,g,t,stamp,bare)}else if(guideText(t)&&!['SIM'].includes(t)&&!pending){return null}else if(query9(t)){reply=owner?answer9(s,t):'Consulta restrita à gestão.'}else if(t.startsWith('RESUMO GIG')||t==='ATIVAR ALERTAS GIG'||t==='PARAR ALERTAS GIG'){
      if(!known)return 'Disponível para a gestão e lideranças cadastradas.'
      if(t.startsWith('RESUMO GIG')){
       let m=t.match(/^RESUMO GIG(?: (\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?)?$/)
@@ -1265,8 +1275,6 @@ function gigRuntime(pool,admin){
       s.pending[who]={change:true,key:v.key,turn:v.turn,original:v.time,id:r.id,version:s.version,stamp,exp:now+900000}
       reply=r.name+' • '+v.day+'/'+match[3]+' • FN → FJ. Responda SIM ou CORRIGIR.'
      }
-    }else if(t==='PAINEL GIG'&&!owner)return 'Painel restrito à gestão.';else if(t==='PAINEL GIG'&&owner){
-     reply='Acesse a gestão com sua conta do ChatGPT.\n'+origin
     }else if(t==='SIM'||t==='CORRIGIR'){
      if(!pending)return null
      if(stamp&&stamp<pending.stamp)return ''
@@ -1311,7 +1319,7 @@ function gigRuntime(pool,admin){
      const g=s.guides?.[who];if(g){g.reviewKeys=results.map(r=>r.day+'|'+r.scope);reply+='\n\n'+guidePrompt(s,g);}
     }
    }catch(e){if(!e.message.startsWith('GIG '))throw e;reply=e.message.slice(4);if(s.month&&!/já foi|restrito/.test(reply)&&Object.keys(s.issues).length<200)s.issues[mid]={text:reply.slice(0,200),time:now,month:s.month,from};if(!owner&&/fora da lista/.test(reply))reply='Há divergências com os registros existentes. Confira a relação com a gestão.'}
-   if(known&&reply&&s.guides?.[who]?.month===s.month)s.guides[who].lastReply={text:reply.slice(0,4000),time:now};
+   if(known&&reply&&s.guides?.[who]&&s.guides[who].month===s.month)s.guides[who].lastReply={text:reply.slice(0,4000),time:now};
    s.seen[mid]={reply,exp:now+86400000};return reply
   })
  }
@@ -1322,7 +1330,21 @@ function gigRuntime(pool,admin){
    if(!equal(req.headers.get('x-gig-owner'),process.env.GIG_OWNER_BRIDGE_V8))return respond({},403)
    const b=await req.json()
    return respond(await tx(async (s,c)=>{
-    const session=true
+    if(b.op==='panelRedeem'){
+      assert(/^[a-f0-9]{64}$/.test(b.ticket||''),'Link inválido. Envie PAINEL GIG no WhatsApp.');
+      const key=hash(b.ticket),rec=s.codes[key];
+      assert(sessionAllowed(s,rec),'Link expirado ou não autorizado. Envie PAINEL GIG no WhatsApp.');
+      delete s.codes[key];const token=crypto.randomBytes(32).toString('hex');
+      for(const [key,record] of Object.entries(s.sessions))if(record.who===rec.who)delete s.sessions[key];
+      s.sessions[hash(token)]={who:rec.who,owner:rec.owner,exp:Date.now()+7*86400000};
+      return {token};
+     }
+     const token=req.headers.get('x-gig-panel-session');
+     const rec=sessionRecord(s,token);
+     if(b.op==='panelLogout'){if(rec)delete s.sessions[hash(token)];return {ok:true};}
+     if(b.op==='panelCheck')return {ok:sessionAllowed(s,rec)};
+     if(token!==null)assert(sessionAllowed(s,rec),'Acesso expirado ou revogado. Envie PAINEL GIG no WhatsApp.');
+     const session=true
     if(['import','storeModel','getModel'].includes(b.op)){
      await c.query('CREATE TABLE IF NOT EXISTS romeu_gig_models (month text PRIMARY KEY, data text NOT NULL)')
      if(b.op==='getModel'){
@@ -1391,6 +1413,11 @@ function gigRuntime(pool,admin){
      let k=hash(b.phone);s.people[k]={name:b.name,turn:b.turn,end:b.phone.slice(-4)};delete s.pending[k]
     }
     if(b.op==='remove'){delete s.people[b.id];delete s.notify[b.id];delete s.pending[b.id]}
+    if(b.op==='panelRegister'){
+     assert(/^55\d{10,11}$/.test(b.phone)&&typeof b.name==='string'&&b.name.trim()&&b.name.length<60,'Confira telefone e nome.');
+     s.panelPeople[hash(b.phone)]={name:b.name.trim(),end:b.phone.slice(-4)};
+    }
+    if(b.op==='panelRemove')delete s.panelPeople[b.id];
     if(b.op==='excludeEmployee'||b.op==='restoreEmployee'){
      const r=s.rows?.find(x=>x.id===b.id)
      assert(r&&s.month===b.month&&r.name===b.name&&!s.roll,'Cadastro alterado. Atualize o painel.')
@@ -1475,7 +1502,7 @@ function gigRuntime(pool,admin){
     let view=Object.hasOwn(s.archives,b.view)?s.archives[b.view]:s
     const selected=view===s?s.month:b.view
     const revisions=selected&&view===s?Object.fromEntries(Array.from({length:31},(_,i)=>[i+1,revision9(s,i+1)])):{}
-    return {session,revisions,closed:view.closed||{},autoReview:view.autoReview||{},aliases:s.aliases,issues:s.issues,restrict:s.restrict,roll:s.roll,model:!!view.model,audit:(s.audit||[]).filter(x=>x.action&&x.month===selected),month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
+    return {session,revisions,closed:view.closed||{},autoReview:view.autoReview||{},aliases:s.aliases,issues:s.issues,restrict:s.restrict,roll:s.roll,model:!!view.model,audit:(s.audit||[]).filter(x=>x.action&&x.month===selected),month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,panelPeople:s.panelPeople,done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
    }))
   }catch(e){return respond({error:e.message.startsWith('GIG ')?e.message.slice(4):'Operação indisponível. Tente novamente.'},400)}
  }
