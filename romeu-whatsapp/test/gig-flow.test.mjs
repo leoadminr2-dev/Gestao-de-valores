@@ -19,7 +19,7 @@ const reportedHours=v=>String(v).trim();
 const authority=()=>null;
 `;
 vm.createContext(env);
-vm.runInContext(prefix+block+cov+`globalThis.api={guidePrompt,guideAnswer,guideFill,guidePriorProtected,reconciledIdentity,guideBatchItem,guideText,autoApply,autoMatch,coverage9};`,env);
+vm.runInContext(prefix+block+cov+`globalThis.api={guidePrompt,guideAnswer,guideFill,guidePriorProtected,reconciledIdentity,guideBatchItem,guideText,autoApply,autoMatch,coverage9,dayParity,carryImportedRoster};`,env);
 const {api}=env;
 function row(id,name,turn='MANHA',scale='12X36',parity='PAR'){return {id,name,turn,scale,parity,days:Array(31).fill('')}}
 function state(rows){return {month:'2026-12',rows,done:{},guides:{},aliases:{},issues:{},autoReview:{},closed:{},audit:[]}}
@@ -160,4 +160,13 @@ test('plantão oposto não é pendência: FO derivada sem criar informativo ou a
 });
 test('virada 31/12 para 01/01 respeita plantão informado, sem assumir outro ímpar',()=>{
  const s=state([row(1,'ANA SILVA','NOITE','12X36','IMPAR')]);s.month='2027-01';assert.equal(api.coverage9(s,1).list[0].code,'');s.plantaoCalendar={1:'PAR'};assert.equal(api.coverage9(s,1).list[0].code,'FO');
+});
+
+test('virada de mês alterna a partir do plantão confirmado, sem repetir PAR',()=>{
+ const s=state([]);s.month='2027-01';assert.equal(api.dayParity(s,1),'');assert.equal(api.dayParity(s,2),'');s.plantaoCalendar={1:'PAR'};assert.equal(api.dayParity(s,2),'IMPAR');assert.equal(api.dayParity(s,3),'PAR');s.plantaoCalendar[3]='IMPAR';assert.equal(api.dayParity(s,2),'');assert.equal(api.dayParity(s,3),'IMPAR');
+});
+test('importação mantém vínculo por nome único, remapeia alias e preserva escala nova',()=>{
+ const prior={rows:[{...row(21,'MARIA SILVA'),mat:'123',job:'ASG'},{...row(23,'JOAO LIMA'),exitDay:30},{...row(24,'ANA COSTA'),mat:'456'},{...row(25,'HOMONIMO X')},row(26,'HOMONIMO X')],aliases:{'MANHA|MARIA S':21,'MANHA|ANA C':24,'MANHA|JOAO L':23,'MANHA|X':25}};
+ const next=[row(38,'MARIA SILVA','MANHA','12X36','?'),row(41,'JOAO LIMA','MANHA','12X36','?'),row(45,'ANA COSTA','NOITE','5X2',''),row(46,'HOMONIMO X','MANHA','12X36','?')];
+ const links=api.carryImportedRoster(next,prior);assert.equal(next[0].mat,'123');assert.equal(next[0].parity,'PAR');assert.equal(next[1].exitDay,1);assert.equal(next[2].scale,'5X2');assert.equal(next[2].turn,'NOITE');assert.equal(next[3].parity,'?');assert.equal(links['MANHA|MARIA S'],38);assert.equal(links['MANHA|ANA C'],undefined);assert.equal(links['MANHA|JOAO L'],undefined);assert.equal(links['MANHA|X'],undefined);
 });
