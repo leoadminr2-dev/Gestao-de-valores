@@ -2586,7 +2586,14 @@ export async function gigLiveReply(env,pool,from,m,fetcher=fetch,now=Date.now())
  if(!last)await gigLiveDispatch(env,pool,cfg,from,step+1,gigLiveQuestion(step+1,cfg.mode),fetcher);
  else{
   const text='🎊 DESAFIO GIG CONCLUÍDO! 🎊\n\n🏆 '+score+' de '+gigAwardTotal+' acertos\n⭐ '+Math.round(score*100/gigAwardTotal)+'% de aproveitamento\n\n'+(cfg.mode==='pilot'?'Teste técnico. Não vale para a premiação.':score===gigAwardTotal?'🎟️ Você concluiu o questionário com aproveitamento total. A coordenação fará a validação da elegibilidade.':'✨ Obrigado por participar do desafio!');
-  await gigLiveDispatch(env,pool,cfg,from,gigAwardTotal+1,{type:'text',text:{preview_url:false,body:text}},fetcher);
+  try{await gigLiveDispatch(env,pool,cfg,from,gigAwardTotal+1,{type:'text',text:{preview_url:false,body:text}},fetcher);}
+  finally{
+   const row=cfg.rows.find(r=>r.phone===from);
+   if(row)try{
+    const is_test=cfg.mode==='pilot',mat=String(row.matricula).padStart(6,'0');
+    await gigCoordRecord(env,pool,{key:is_test?'test|'+row.matricula:'real|'+mat,label:is_test?(from===gigLiveOwner?'Leonardo Moreira (teste)':'Fábio Bento (teste)'):'Matrícula '+mat,score,is_test,source:'whatsapp',ownResult:is_test&&from===gigCoordPhone()},fetcher);
+   }catch{console.warn('GIG COORD result notification unavailable');}
+  }
  }
  return true;
 }
@@ -2600,6 +2607,67 @@ export async function gigLiveReceipt(env,pool,status,now=Date.now()){
  for(const kind of ['invite','question','result']){
   const idCol=kind+'_id',deliveryCol=kind+'_delivery';
   await pool.query("UPDATE romeu_gig_award_live SET "+deliveryCol+"=$4,reason=COALESCE($5,reason),updated_at=now() WHERE campaign=$1 AND recipient_hash=$2 AND "+idCol+"=$3 AND ("+deliveryCol+" IS NULL OR "+deliveryCol+"='sent' AND $4 IN ('delivered','read','failed') OR "+deliveryCol+"='delivered' AND $4='read')",[cfg.key,gigLiveHash(from),String(status.id),next,reason]);
+ }
+}
+
+
+/* Official coordination result notifications. Only the registered coordinator can
+ * receive them. No new conversation is opened without an approved result template;
+ * results remain recorded when the Meta service window or provider blocks delivery. */
+const gigCoordPhone=()=>Object.keys(gigTeamTargets).find(p=>gigTeamTargets[p]==='Fábio Bento');
+async function gigCoordEnsure(pool){
+ await pool.query("CREATE TABLE IF NOT EXISTS romeu_gig_coord_session (coordinator_hash text PRIMARY KEY,last_inbound timestamptz NOT NULL)");
+ await pool.query("CREATE TABLE IF NOT EXISTS romeu_gig_coord_results (result_key text PRIMARY KEY,label text NOT NULL,score integer NOT NULL CHECK(score BETWEEN 0 AND 6),is_test boolean NOT NULL,source text NOT NULL,notify_status text NOT NULL DEFAULT 'pending',provider_id text,delivery text,reason text,created_at timestamptz NOT NULL DEFAULT now())");
+ await pool.query("CREATE TABLE IF NOT EXISTS romeu_gig_coord_commands (message_hash text PRIMARY KEY,status text NOT NULL,provider_id text,delivery text,reason text,created_at timestamptz NOT NULL DEFAULT now())");
+}
+function gigCoordResultText(row){
+ const score=Number(row.score);
+ return '🏆 '+(row.is_test?'TESTE • DESTAQUES GIG':'RESULTADO • DESTAQUES GIG')+'\n'+row.label+'\nAcertos: '+score+'/'+gigAwardTotal+' ('+Math.round(score*100/gigAwardTotal)+'%)\n'+(row.is_test?'Simulação — não participa do sorteio.':score===gigAwardTotal?'Aproveitamento total; elegibilidade sujeita à validação da Coordenação.':'Questionário concluído.');
+}
+function gigCoordSummary(rows){
+ const real=rows.filter(r=>!r.is_test),tests=rows.filter(r=>r.is_test);
+ const lines=['🏆 RESULTADO DO DESAFIO GIG 2026','Concluídos: '+real.length+'/22','Aproveitamento total: '+real.filter(r=>Number(r.score)===gigAwardTotal).length,'Aguardando conclusão: '+Math.max(0,22-real.length),''];
+ real.forEach(r=>lines.push(r.label+' — '+r.score+'/'+gigAwardTotal));
+ if(!real.length)lines.push('Nenhum resultado oficial registrado.');
+ if(tests.length){lines.push('','TESTES (fora do sorteio):');tests.forEach(r=>lines.push(r.label+' — '+r.score+'/'+gigAwardTotal));}
+ lines.push('Validação final da elegibilidade: Coordenação.');
+ return lines.join('\n').slice(0,3900);
+}
+async function gigCoordRecord(env,pool,info,fetcher=fetch){
+ if(!pool||!Number.isInteger(info.score)||info.score<0||info.score>gigAwardTotal)return;
+ const fabio=gigCoordPhone();if(!fabio)return;
+ await gigCoordEnsure(pool);
+ const key=gigLiveHash(info.key);
+ const r=await pool.query("INSERT INTO romeu_gig_coord_results(result_key,label,score,is_test,source,notify_status) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING *",[key,String(info.label).replace(/[\r\n]/g,' ').slice(0,110),info.score,!!info.is_test,info.source,info.ownResult?'own_result':'pending']);
+ if(r.rowCount!==1||info.ownResult||!gigLiveAccess(env)||!await gigTeamRegistered(pool,fabio))return;
+ const session=await pool.query("SELECT 1 FROM romeu_gig_coord_session WHERE coordinator_hash=$1 AND last_inbound>now()-interval '23 hours'",[gigLiveHash(fabio)]);
+ if(session.rowCount!==1)return; // no proactive free-form message outside confirmed session
+ const claim=await pool.query("UPDATE romeu_gig_coord_results SET notify_status='sending' WHERE result_key=$1 AND notify_status='pending' RETURNING label,score,is_test",[key]);
+ if(claim.rowCount!==1)return;
+ const out=await gigLivePost(env,{targets:new Set([fabio])},fabio,{type:'text',text:{preview_url:false,body:gigCoordResultText(claim.rows[0])}},fetcher);
+ await pool.query("UPDATE romeu_gig_coord_results SET notify_status=$2,provider_id=$3,reason=$4 WHERE result_key=$1 AND notify_status='sending'",[key,out.status,out.id??null,out.reason??null]);
+ console.info('GIG COORD RESULT '+out.status+(out.reason?' '+out.reason:''));
+}
+async function gigCoordInbound(env,pool,from,msg,fetcher=fetch,now=Date.now()){
+ const fabio=gigCoordPhone();if(!pool||from!==fabio||!msg?.id||!gigLiveAccess(env)||!gigFreqFresh(msg.timestamp,now)||!await gigTeamRegistered(pool,from))return false;
+ await gigCoordEnsure(pool);
+ await pool.query("INSERT INTO romeu_gig_coord_session(coordinator_hash,last_inbound) VALUES($1,to_timestamp($2)) ON CONFLICT(coordinator_hash) DO UPDATE SET last_inbound=GREATEST(romeu_gig_coord_session.last_inbound,EXCLUDED.last_inbound)",[gigLiveHash(from),Number(msg.timestamp)]);
+ if(msg.type!=='text'||String(msg.text?.body||'').trim().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'')!=='RESULTADO GIG')return false;
+ const key=gigLiveHash(String(msg.id));
+ const claim=await pool.query("INSERT INTO romeu_gig_coord_commands(message_hash,status) VALUES($1,'sending') ON CONFLICT DO NOTHING RETURNING message_hash",[key]);
+ if(claim.rowCount!==1)return true;
+ const rows=await pool.query("SELECT label,score,is_test FROM romeu_gig_coord_results ORDER BY is_test,created_at LIMIT 25");
+ const out=await gigLivePost(env,{targets:new Set([fabio])},fabio,{type:'text',text:{preview_url:false,body:gigCoordSummary(rows.rows)}},fetcher);
+ await pool.query("UPDATE romeu_gig_coord_commands SET status=$2,provider_id=$3,reason=$4 WHERE message_hash=$1",[key,out.status,out.id??null,out.reason??null]);
+ console.info('GIG COORD SUMMARY '+out.status+(out.reason?' '+out.reason:''));
+ return true;
+}
+async function gigCoordReceipt(pool,status){
+ const fabio=gigCoordPhone();if(!pool||String(status?.recipient_id||'').replace(/\D/g,'')!==fabio||!status.id||!['sent','delivered','read','failed'].includes(status.status))return;
+ const code=Number(status.errors?.[0]?.code),reason=status.status==='failed'?(Number.isSafeInteger(code)?'meta_'+code:'provider_failed'):null;
+ await gigCoordEnsure(pool);
+ for(const table of ['romeu_gig_coord_results','romeu_gig_coord_commands']){
+  await pool.query("UPDATE "+table+" SET delivery=$2,reason=COALESCE($3,reason) WHERE provider_id=$1 AND (delivery IS NULL OR delivery='sent' AND $2 IN ('delivered','read','failed') OR delivery='delivered' AND $2='read')",[String(status.id),status.status,reason]);
  }
 }
 
@@ -2634,7 +2702,7 @@ export function gigWebValidate(input){
  if(!identity)return null;
  return {participant:identity,answers:input.answers,score:[...input.answers].filter((a,i)=>a===gigAwardQuestions[i][3]).length};
 }
-async function gigWebHandler(request,pool){
+async function gigWebHandler(request,pool,env){
  if(request.method==='GET'||request.method==='HEAD')return new Response(request.method==='HEAD'?null:gigWebPage(),{status:200,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"}});
  if(request.method!=='POST')return json(405,{message:'Método inválido.'});
  if(request.headers.get('origin')!=='https://romeu-whatsapp.onrender.com'||!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')||''))return json(403,{message:'Abra o link oficial para participar.'});
@@ -2646,6 +2714,7 @@ async function gigWebHandler(request,pool){
   await pool.query("CREATE TABLE IF NOT EXISTS romeu_gig_award_web (campaign text NOT NULL, participant_hash text NOT NULL, answers text NOT NULL CHECK(answers ~ '^[ABC]{6}$'), score integer NOT NULL CHECK(score BETWEEN 0 AND 6), submitted_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(campaign,participant_hash))");
   const r=await pool.query("INSERT INTO romeu_gig_award_web(campaign,participant_hash,answers,score) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING score",[gigWebCampaign,v.participant,v.answers,v.score]);
   if(r.rowCount!==1)return json(409,{message:'Já existe uma participação registrada para esta matrícula. Consulte a coordenação.'});
+  try{const mat=input.matricula.padStart(6,'0');await gigCoordRecord(env,pool,{key:'real|'+mat,label:gigWebName(input.name)+' • '+mat,score:v.score,is_test:false,source:'web'});}catch{console.warn('GIG COORD web result notification unavailable');}
   return json(200,{score:v.score,total:gigAwardTotal});
  }catch{console.warn('GIG WEB registration unavailable');return json(503,{message:'Não foi possível registrar agora. Tente novamente.'});}
 }
@@ -2742,7 +2811,7 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
   }).catch(()=>console.warn('GIG alert unavailable')),300000).unref()
   return async function handle(request){
     const url=new URL(request.url);
-    if(url.pathname==='/premiacao-gig'||url.pathname==='/premiacao-gig/')return gigWebHandler(request,store?.gigPool);
+    if(url.pathname==='/premiacao-gig'||url.pathname==='/premiacao-gig/')return gigWebHandler(request,store?.gigPool,env);
     if (url.pathname === '/privacidade' && ['GET', 'HEAD'].includes(request.method)) {
       return new Response(request.method === 'HEAD' ? null : "<!doctype html><html lang=\"pt-BR\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Política de privacidade do Romeu</title><main style=\"max-width:44rem;margin:3rem auto;padding:0 1rem;font:1.1rem/1.55 system-ui\"><h1>Política de privacidade do Romeu</h1><p>Atualizada em 26 de novembro de 2026.</p><p>Leonardo Moreira é o responsável pelo Romeu, assistente pessoal de uso restrito pelo WhatsApp.</p><h2>Dados e finalidade</h2><p>O serviço recebe da Meta o número do remetente, identificadores da mensagem e o conteúdo enviado. Usa esses dados para verificar se o número está autorizado, interpretar pedidos, responder e evitar processamento duplicado. Os registros criados por comando podem conter nomes de clientes, descrições, valores e anotações fornecidos pelo usuário. O serviço também guarda identificadores, estados de processamento e contadores de uso. Áudios são transcritos localmente no servidor; os arquivos temporários são excluídos após o processamento. Se a inteligência conversacional for ativada, texto e contexto limitado de conversas e memórias serão enviados à Groq para responder. Conversas recentes e memórias explicitamente solicitadas são guardadas no Neon.</p><h2>Processamento e conservação</h2><p>A Meta transporta as mensagens pelo WhatsApp, o Render hospeda o aplicativo e o Neon armazena os registros. Os provedores podem processar dados em outros países. Os registros do assistente ficam armazenados para consulta. Uma solicitação de exclusão será avaliada considerando a identificação do solicitante, os dados envolvidos e eventuais obrigações de conservação.</p><h2>Contato e direitos</h2><p>Para saber se há dados seus, pedir acesso, correção ou exclusão, fale com Leonardo Moreira pelo atendimento humano da Leonardo Moreira Refrigeração no WhatsApp. Identifique o pedido como “Privacidade do Romeu” e informe apenas os dados necessários para localizar o registro. Você também pode recorrer à Autoridade Nacional de Proteção de Dados.</p></main></html>", {
         headers: {'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff'}
@@ -2794,6 +2863,7 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
         if(String(entry.id)!==gigLiveWaba||!store?.gigPool){ignored++;continue;}
         const freqMode=gigFreqOfficialMode(env),award=!!gigLiveConfig(env);
         for(const receipt of (value.statuses||[]).slice(0,50)){
+          try{await gigCoordReceipt(store?.gigPool,receipt);}catch{console.warn('GIG COORD receipt unavailable');}
           if(award)try{await gigLiveReceipt(env,store.gigPool,receipt);}catch{errors++;console.warn('GIG OFICIAL receipt unavailable');}
           if(freqMode==='pilot')try{await gigFreqPilotReceipt(store.gigPool,receipt);}catch{errors++;console.warn('GIG frequency official pilot receipt unavailable');}
           if(freqMode==='live'&&gig)try{await gig.receipt(receipt);}catch{errors++;console.warn('GIG frequency official receipt unavailable');}
@@ -2801,6 +2871,7 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
         for(const msg of (value.messages||[]).slice(0,20)){
           const from=String(msg.from||'').replace(/\D/g,'');
           try{
+            try{if(await gigCoordInbound(env,store?.gigPool,from,msg)){accepted++;continue;}}catch{console.warn('GIG COORD request unavailable');}
             if(award&&await gigLiveReply(env,store.gigPool,from,msg)){accepted++;continue;}
             if(freqMode==='pilot'&&await gigFreqPilotReply(env,store.gigPool,send,from,msg)){accepted++;continue;}
             if(freqMode==='live'&&gig&&ready()&&/^\d{8,16}$/.test(from)&&gigFreqFresh(msg.timestamp)){
