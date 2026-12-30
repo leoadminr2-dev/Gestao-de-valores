@@ -565,10 +565,35 @@ function parseReport(s,b,role,owner){
 const nameWords=v=>clean(v).replace(/[^A-Z ]/g,' ').split(/\s+/).filter(x=>x&&!['DA','DE','DO','DAS','DOS','E'].includes(x)).map(x=>x==='JR'?'JUNIOR':x);
 function dayParity(s,day){
  const verified=s.plantaoCalendar?.[day];if(['PAR','IMPAR'].includes(verified))return verified;
- // At a month boundary after an odd-length month the label must come from
- // the actual report/new roster rather than assuming two consecutive odd days.
- if(s.month&&day===1){const [y,m]=s.month.split('-').map(Number);if(new Date(Date.UTC(y,m-1,0)).getUTCDate()%2===1&&s.month!=='2026-12')return '';}
+ // Anchor the alternating team to confirmed reports, not the date number.
+ const anchors=Object.entries(s.plantaoCalendar||{}).filter(([d,p])=>Number.isInteger(+d)&&+d>=1&&+d<=31&&['PAR','IMPAR'].includes(p)).map(([d,p])=>({distance:Math.abs(+d-day),parity:Math.abs(+d-day)%2?(p==='PAR'?'IMPAR':'PAR'):p})).sort((a,b)=>a.distance-b.distance);
+ if(anchors.length){const nearest=anchors.filter(a=>a.distance===anchors[0].distance);return nearest.every(a=>a.parity===nearest[0].parity)?nearest[0].parity:'';}
+ // A new month after 31/29 days needs an actual team label before guessing.
+ if(s.month&&s.month!=='2026-12'){const [y,m]=s.month.split('-').map(Number);if(new Date(Date.UTC(y,m-1,0)).getUTCDate()%2===1)return '';}
  return day%2?'IMPAR':'PAR';
+}
+function carryImportedRoster(rows,prior){
+ const previous=prior?.rows||[],aliases={},byOldId=new Map(),names=new Map(),newCounts=new Map();
+ for(const r of previous){const k=clean(r.name);(names.get(k)||names.set(k,[]).get(k)).push(r);}
+ for(const r of rows){const k=clean(r.name);newCounts.set(k,(newCounts.get(k)||0)+1);}
+ for(const row of rows){
+  delete row.exitDay;delete row.manual;const k=clean(row.name),matches=names.get(k)||[];
+  if(matches.length!==1||newCounts.get(k)!==1)continue;
+  const old=matches[0];
+  if(old.exitDay){row.exitDay=1;continue;}
+  if(row.mat&&old.mat&&clean(row.mat)!==clean(old.mat))continue;
+  if(!row.mat&&old.mat)row.mat=old.mat;if(!row.job&&old.job)row.job=old.job;
+  const sameTurn=!row.missing&&row.turn===old.turn&&!old.missing;
+  if(sameTurn&&clean(row.scale)==='12X36'&&clean(old.scale)==='12X36'&&row.parity==='?'&&['PAR','IMPAR'].includes(old.parity))row.parity=old.parity;
+  if(sameTurn)byOldId.set(String(old.id),row);
+ }
+ for(const [key,id] of Object.entries(prior?.aliases||{})){
+  const row=byOldId.get(String(id));if(!row||!key.includes('|'))continue;
+  const [scope,alias]=key.split('|');if(!alias||!(scope===row.turn||scope==='DIA'&&row.turn!=='NOITE'))continue;
+  if(rows.some(r=>r.id!==row.id&&clean(r.name)===clean(alias)))continue;
+  aliases[key]=row.id;
+ }
+ return aliases;
 }
 const phonetic=x=>x.replace(/PH/g,'F').replace(/([A-Z])\1+/g,'$1');
 function nearOne(a,b){
@@ -1923,9 +1948,10 @@ function gigRuntime(pool,admin){
       assert(Number.isInteger(r.id)&&r.id>=20&&r.id<400&&!ids.has(r.id)&&typeof r.name==='string'&&r.name.trim()&&Array.isArray(r.days)&&r.days.length===31&&r.days.every(x=>typeof x==='string'&&x.length<16)&&turns.includes(r.turn)&&['','PAR','IMPAR','?','FORA'].includes(r.parity),'Confira nomes, turnos e códigos da planilha.')
       ids.add(r.id)
      }
-     if(s.month&&s.month!==b.month)archive(s);s.aliases={};s.roll=false;s.model=!!b.model
-     const former=new Set((s.rows||[]).filter(r=>r.exitDay).map(r=>clean(r.name)))
-     for(const row of b.rows){delete row.exitDay;delete row.manual;if(former.has(clean(row.name)))row.exitDay=1}
+     assert(b.month<=local().slice(0,7),'O mês futuro só pode ser ativado a partir do primeiro dia. O efetivo atual continua disponível.');
+     const priorMonth=s.roll&&s.month===b.month?Object.keys(s.archives||{}).filter(m=>m<b.month).sort().at(-1):null;
+     const prior=priorMonth?s.archives[priorMonth]:{rows:s.rows,aliases:s.aliases};
+     if(s.month&&s.month!==b.month)archive(s);s.aliases=carryImportedRoster(b.rows,prior);s.roll=false;s.model=!!b.model;
      s.month=b.month;s.rows=b.rows;s.done={};s.pending={};s.autoReview={};s.guides={};s.version=Date.now()
     }
     if(b.op==='add'){
