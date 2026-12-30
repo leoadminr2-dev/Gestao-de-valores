@@ -581,8 +581,11 @@ function suggestedNames(rows,name){
  if(!scored.length)return [];
  return scored.filter(x=>x.score===scored[0].score).slice(0,5).map(x=>x.r);
 }
+const turnForDay=(r,day)=>r.previousTurns?.[day]||r.turn;
+function movedAutoEntry(r,v,day){return !!(v&&r.movedAuto?.[day]?.turn===v.turn&&v.map?.[r.id]==='FO'&&!v.nominal?.[r.id])}
+function removeAutoMember(v,id){delete v.map[id];if(v.nominal)delete v.nominal[id];v.summary=(v.summary?.split('\n')[0]||String(v.day)+' • '+v.turn)+'\nPresenças '+count(v.map,'P')+' • Faltas '+count(v.map,'FN')+' • Folgas '+count(v.map,'FO')}
 function autoMatch(s,rows,item,p){
- const words=nameWords(personName(item.name)),inScope=r=>p.scopeTurns.includes(r.turn),key=clean(item.name);
+ const words=nameWords(personName(item.name)),inScope=r=>p.scopeTurns.includes(turnForDay(r,p.day)),key=clean(item.name);
  const scopes=new Set([...p.scopeTurns,...(p.scopeTurns.some(x=>x!=='NOITE')?['DIA']:[])]);
  const alias=Object.entries(s.aliases||{}).filter(([k])=>[...scopes].some(scope=>k===scope+'|'+key)).map(([,id])=>+id);
  // Exact full names outrank remembered abbreviations. A saved alias is scoped
@@ -607,7 +610,7 @@ function autoApply(s,p,by,who,from,now,owner=false){
  const day=p.day,active=s.rows.filter(r=>(!r.exitDay||day<r.exitDay)&&(!r.start||day>=r.start)),rows=active.filter(r=>r.parity!=='FORA'),allDay=Object.values(s.done).filter(v=>v.day===day);
  const planned=new Map(),details=new Map(),blocked=new Set(),notes=[...p.notes],manualCodes=new Set(['P','FN','FO']),explicit=new Set(),follow=[];let needsComplete=false;
  s.autoReview??={};const review=s.autoReview[day]??={};
- const relevant=r=>p.scopeTurns.includes(r.turn)||planned.get(r.id)==='P';
+ const relevant=r=>p.scopeTurns.includes(turnForDay(r,day))||planned.get(r.id)==='P';
  const reportedOutside={};
  const status=r=>{const entry=allDay.find(v=>Object.hasOwn(v.map,r.id));return {entry,code:r.manual?.[day]?.code||entry?.map[r.id]||r.days[day-1]||''}};
  const note=(name,reason)=>{const n=name+' — '+reason;if(!notes.includes(n))notes.push(n)};
@@ -619,7 +622,7 @@ function autoApply(s,p,by,who,from,now,owner=false){
    const same=rows.filter(x=>clean(x.name)===full);
    if(nameWords(full).length>=2&&same.length===1)r=same[0];
   }
-  if(!r&&['FN','FJ'].includes(item.code)){const words=nameWords(personName(item.name)),same=active.filter(x=>words.length>=2&&words.every(w=>nameWords(x.name).includes(w)));if(same.length===1&&!p.scopeTurns.includes(same[0].turn)&&status(same[0]).code===item.code)continue;}
+  if(!r&&['FN','FJ'].includes(item.code)){const words=nameWords(personName(item.name)),same=active.filter(x=>words.length>=2&&words.every(w=>nameWords(x.name).includes(w)));if(same.length===1&&!p.scopeTurns.includes(turnForDay(same[0],day))&&status(same[0]).code===item.code)continue;}
    if(!r){note(item.name,candidates.length?'confirmar qual colaborador':'não identificado no turno');follow.push({kind:'identity',name:item.name,code:item.code,reportHours:item.hours,reportScale:item.scale,candidates:candidates.map(c=>c.id)});if(item.code!=='P')needsComplete=true;for(const c of candidates){if(item.code==='P'&&planned.has(c.id)&&planned.get(c.id)!=='P')continue;blocked.add(c.id);review[c.id]='Confirmar '+item.name}continue}
   if(blocked.has(r.id)&&item.code==='P')continue;
   const old=planned.get(r.id);
@@ -636,7 +639,7 @@ function autoApply(s,p,by,who,from,now,owner=false){
   if(blocked.has(r.id))continue;
   if(review[r.id]&&!named)continue;
   if(r.manual?.[day]){if(named&&prior!==code){note(r.name,'apontamento da gestão preservado');follow.push({kind:'protected',id:r.id,name:r.name,code})}continue}
-  if(entry&&!p.scopeTurns.includes(entry.turn)){if(named&&prior!==code)note(r.name,'registro de outro turno preservado');continue}
+  if(entry&&!p.scopeTurns.includes(entry.turn)&&!movedAutoEntry(r,entry,day)){if(named&&prior!==code)note(r.name,'registro de outro turno preservado');continue}
   // A nominal correction of an earlier automatic occurrence from the
   // same supervisor is authoritative. Do not overwrite management or known
   // protected employment/vacation records, nor a different sender's report.
@@ -653,8 +656,8 @@ function autoApply(s,p,by,who,from,now,owner=false){
    else if(prior==='P')next='P';
   }
   if(!next)continue;
-  const detail=details.get(r.id)||{},knownHours=r.daySchedule?.[day]?.hours||r.hours||'',hoursConflict=detail.hours&&((knownHours&&reportedHours(knownHours)!==detail.hours)||guideHourShiftConflict(detail.hours,r.turn)),scaleConflict=detail.scale&&detail.scale!==clean(r.scale),parityConflict=next==='P'&&clean(r.scale)==='12X36'&&['PAR','IMPAR'].includes(r.parity)&&r.parity!==p.parity;
-  if(named&&next==='P'&&(entry||prior==='FN')&&prior!=='P'){
+  const detail=details.get(r.id)||{},knownHours=r.daySchedule?.[day]?.hours||r.hours||'',hoursConflict=detail.hours&&((knownHours&&reportedHours(knownHours)!==detail.hours)||guideHourShiftConflict(detail.hours,turnForDay(r,day))),scaleConflict=detail.scale&&detail.scale!==clean(r.scale),parityConflict=next==='P'&&clean(r.scale)==='12X36'&&['PAR','IMPAR'].includes(r.parity)&&r.parity!==p.parity;
+  if(named&&next==='P'&&(entry&&!movedAutoEntry(r,entry,day)||prior==='FN')&&prior!=='P'){
    // A roster/coverage line never overrides an explicit absence already
    // supplied by the same supervisor (FO/FN/FJ). A true discrepancy across
    // senders or lack of nominal provenance still receives a confirmation.
@@ -663,7 +666,7 @@ function autoApply(s,p,by,who,from,now,owner=false){
   }
   if(named&&next==='P'){
    if(/^Presença em outro plantão$|^Confirmar /i.test(review[r.id]||''))delete review[r.id];
-   if(!p.scopeTurns.includes(r.turn)){
+   if(!p.scopeTurns.includes(turnForDay(r,day))){
     if(!prior||prior==='FO'){
      r.manual??={};r.manual[day]={code:'P',by,time:now,reason:'Presença explícita no efetivo '+p.scope};
      changed[r.id]='P';
@@ -672,13 +675,14 @@ function autoApply(s,p,by,who,from,now,owner=false){
     reportedOutside[r.id]='P';continue;
    }
   }
-  if(named&&next!=='P'&&!(['FN','FJ'].includes(next)&&p.scopeTurns.includes(r.turn)&&detail.identitySafe===true)&&(!guideScheduled(r)||r.missing||hoursConflict||scaleConflict||parityConflict)){review[r.id]=scaleConflict?'Escala divergente':parityConflict?'Presença em outro plantão':hoursConflict?'Horário divergente':'Escala ou turno a confirmar';follow.push({kind:'identity',id:r.id,name:r.name,code:next,reportHours:detail.hours,reportScale:detail.scale,candidates:[r.id],stage:'prepare'});continue}
-  if(named&&detail.hours){r.daySchedule??={};r.daySchedule[day]={...(r.daySchedule[day]||{}),scale:r.scale,parity:r.parity,hours:detail.hours,turn:r.turn,by,time:now};}
+  if(named&&next!=='P'&&!(['FN','FJ'].includes(next)&&p.scopeTurns.includes(turnForDay(r,day))&&detail.identitySafe===true)&&(!guideScheduled(r)||r.missing||hoursConflict||scaleConflict||parityConflict)){review[r.id]=scaleConflict?'Escala divergente':parityConflict?'Presença em outro plantão':hoursConflict?'Horário divergente':'Escala ou turno a confirmar';follow.push({kind:'identity',id:r.id,name:r.name,code:next,reportHours:detail.hours,reportScale:detail.scale,candidates:[r.id],stage:'prepare'});continue}
+  if(named&&detail.hours){r.daySchedule??={};r.daySchedule[day]={...(r.daySchedule[day]||{}),scale:r.scale,parity:r.parity,hours:detail.hours,turn:turnForDay(r,day),by,time:now};}
   if(named&&next!=='P')delete review[r.id];
+  if(movedAutoEntry(r,entry,day)&&entry.turn!==turnForDay(r,day)){removeAutoMember(entry,r.id);delete r.movedAuto[day];}
   // Use the actual roster's turn, not the forwarded message's label.
-  for(const turn of p.scopeTurns)if(turn!==r.turn){delete maps[turn][r.id];delete nominals[turn][r.id]}
-  maps[r.turn][r.id]=next;
-  if(named)nominals[r.turn][r.id]=next;
+  for(const turn of p.scopeTurns)if(turn!==turnForDay(r,day)){delete maps[turn][r.id];delete nominals[turn][r.id]}
+  maps[turnForDay(r,day)][r.id]=next;
+  if(named)nominals[turnForDay(r,day)][r.id]=next;
   if(prior!==next||!entry)changed[r.id]=next;
  }
  for(const turn of p.scopeTurns){
@@ -738,7 +742,7 @@ function guideAdd(g,t,front=false){
  if(front)g.tasks.unshift(t);else g.tasks.push(t);
 }
 function guideForRow(s,g,t,r,code,knownOld=null){
- const group=guideGroup(g,t);if(!group||!guideActive(r,t.day)||!group.turns.includes(r.turn))return false;
+ const group=guideGroup(g,t);if(!group||!guideActive(r,t.day)||!group.turns.includes(turnForDay(r,t.day)))return false;
  if(s.closed?.[t.day])return false;
  const old=knownOld||coverage9(s,t.day).list.find(x=>x.id===r.id);
  if(r.manual?.[t.day]&&old?.code!==code)return false;
@@ -747,30 +751,31 @@ function guideForRow(s,g,t,r,code,knownOld=null){
   if(!(t.kind==='identity'&&old.code==='SUS'&&['FN','FJ','FO'].includes(code)&&entry?.actor===group.actor&&group.turns.includes(entry.turn)))return false;
  }
  if(old?.why==='Dois turnos confirmados')return false;
- const elsewhere=Object.values(s.done).find(v=>v.day===t.day&&Object.hasOwn(v.map,r.id)&&!group.turns.includes(v.turn));
+ const elsewhere=Object.values(s.done).find(v=>v.day===t.day&&Object.hasOwn(v.map,r.id)&&!group.turns.includes(v.turn)&&!movedAutoEntry(r,v,t.day));
  if(elsewhere)return false;
  if(!r.manual?.[t.day]){
-  let key=keyOf(t.day,r.turn),v=s.done[key]??={key,day:t.day,turn:r.turn,map:{},by:g.by,actor:group.actor,from:g.from,time:Date.now()};
-  for(const q of Object.values(s.done))if(q.day===t.day&&q.turn!==r.turn&&group.turns.includes(q.turn)){delete q.map[r.id];if(q.nominal)delete q.nominal[r.id];}
+  for(const prior of Object.values(s.done))if(prior.day===t.day&&movedAutoEntry(r,prior,t.day)&&prior.turn!==turnForDay(r,t.day)){removeAutoMember(prior,r.id);delete r.movedAuto[t.day];}
+  let key=keyOf(t.day,turnForDay(r,t.day)),v=s.done[key]??={key,day:t.day,turn:turnForDay(r,t.day),map:{},by:g.by,actor:group.actor,from:g.from,time:Date.now()};
+  for(const q of Object.values(s.done))if(q.day===t.day&&q.turn!==turnForDay(r,t.day)&&group.turns.includes(q.turn)){delete q.map[r.id];if(q.nominal)delete q.nominal[r.id];}
   v.map[r.id]=code;if(t.kind==='identity'||t.stage==='status'||t.stage==='otherStatus'){v.nominal??={};v.nominal[r.id]=code}v.time=Date.now();v.by=g.by;
-  v.summary=t.day+'/'+s.month.slice(5)+' • '+r.turn+'\nPresenças '+count(v.map,'P')+' • Faltas '+count(v.map,'FN')+' • Folgas '+count(v.map,'FO');
+  v.summary=t.day+'/'+s.month.slice(5)+' • '+turnForDay(r,t.day)+'\nPresenças '+count(v.map,'P')+' • Faltas '+count(v.map,'FN')+' • Folgas '+count(v.map,'FO');
  }
  if(s.autoReview?.[t.day])delete s.autoReview[t.day][r.id];
  if(t.kind==='identity'){
   for(const [id,reason] of Object.entries(s.autoReview?.[t.day]||{}))if(reason==='Confirmar '+t.name)delete s.autoReview[t.day][id];
-  const alias=clean(t.name),k=r.turn+'|'+alias,other=s.rows.some(x=>x.id!==r.id&&clean(x.name)===alias);
+  const alias=clean(t.name),k=turnForDay(r,t.day)+'|'+alias,other=s.rows.some(x=>x.id!==r.id&&clean(x.name)===alias);
   if(t.candidates?.length===1&&nameWords(alias).length>=2&&!other&&!s.aliases[k])s.aliases[k]=r.id;
  }
- ;(s.audit??=[]).push({month:s.month,key:t.day+'-'+r.turn,id:r.id,by:g.by,time:Date.now(),action:(old?.code||'Em branco')+' → '+code,reason:'Confirmação individual pelo WhatsApp',actor:group.actor});
+ ;(s.audit??=[]).push({month:s.month,key:t.day+'-'+turnForDay(r,t.day),id:r.id,by:g.by,time:Date.now(),action:(old?.code||'Em branco')+' → '+code,reason:'Confirmação individual pelo WhatsApp',actor:group.actor});
  return true;
 }
 function guideRecordSchedule(s,g,t,r){
  if(!r)return;
- let record={scale:t.scale||r.scale,parity:t.parity??r.parity,hours:t.hours||r.daySchedule?.[t.day]?.hours||'',turn:r.turn,by:g.by,time:Date.now()};
+ let record={scale:t.scale||r.scale,parity:t.parity??r.parity,hours:t.hours||r.daySchedule?.[t.day]?.hours||'',turn:turnForDay(r,t.day),by:g.by,time:Date.now()};
  r.daySchedule??={};r.daySchedule[t.day]=record;
  // A permanent scale/plantão changes only after an explicit, authorized reply.
- if(t.scale&&t.scale!==r.scale&&guideGroup(g,t)?.turns.includes(r.turn)){r.scale=t.scale;if(t.scale!=='12X36')r.parity='';s.version=Date.now()}
- if((t.scale||r.scale)==='12X36'&&['PAR','IMPAR'].includes(t.parity)&&guideGroup(g,t)?.turns.includes(r.turn)){r.parity=t.parity;s.version=Date.now()}
+ if(t.scale&&t.scale!==r.scale&&guideGroup(g,t)?.turns.includes(turnForDay(r,t.day))){r.scale=t.scale;if(t.scale!=='12X36')r.parity='';s.version=Date.now()}
+ if((t.scale||r.scale)==='12X36'&&['PAR','IMPAR'].includes(t.parity)&&guideGroup(g,t)?.turns.includes(turnForDay(r,t.day))){r.parity=t.parity;s.version=Date.now()}
  // Hours are specific to the confirmed day; never propagate a temporary shift to future days.
 }
 function guideIssueSync(s,g){
@@ -815,7 +820,7 @@ function guideNext(s,g,t,r){
  if(r.missing){t.stage='turnChoice';return}
  const priorHours=r.daySchedule?.[t.day]?.hours||r.hours||'';
  if(!t.hours&&t.reportHours){
-  if((priorHours&&reportedHours(priorHours)!==t.reportHours)||guideHourShiftConflict(t.reportHours,r.turn)){t.stage='hoursConfirm';return}
+  if((priorHours&&reportedHours(priorHours)!==t.reportHours)||guideHourShiftConflict(t.reportHours,turnForDay(r,t.day))){t.stage='hoursConfirm';return}
   t.hours=t.reportHours;
  }
  if(t.scale||t.parity||t.hours||t.turnConfirmed)guideRecordSchedule(s,g,t,r);
@@ -846,7 +851,7 @@ function inReview(g,t){
  function reconciledIdentity(s,g,t){
   if(t.kind!=='identity'||!t.name||!['name','identity','prepare'].includes(t.stage))return false;
   const group=guideGroup(g,t);if(!group)return false;
-  const rows=s.rows.filter(r=>guideActive(r,t.day)&&group.turns.includes(r.turn)&&r.parity!=='FORA');
+  const rows=s.rows.filter(r=>guideActive(r,t.day)&&group.turns.includes(turnForDay(r,t.day))&&r.parity!=='FORA');
   const alias=clean(t.name),words=nameWords(personName(t.name));
   if(words.length<2)return false;
   const full=rows.filter(r=>clean(r.name)===alias);
@@ -873,14 +878,14 @@ function inReview(g,t){
   const group=guideGroup(g,t);
   if(!group||!inReview(g,t)||s.closed?.[t.day])return null;
   const row=s.rows.find(r=>r.id===(mode==='identity'?t.candidates?.[0]:t.id));
-  if(!guideActive(row,t.day)||!group.turns.includes(row.turn)||!guideScheduled(row)||row.missing||row.parity==='FORA')return null;
+  if(!guideActive(row,t.day)||!group.turns.includes(turnForDay(row,t.day))||!guideScheduled(row)||row.missing||row.parity==='FORA')return null;
   const v=coverage9(s,t.day).list.find(x=>x.id===row.id);
   if(!v||v.why==='Dois turnos confirmados'||Object.values(s.done||{}).some(x=>x.day===t.day&&Object.hasOwn(x.map,row.id)&&!group.turns.includes(x.turn)))return null;
   if(mode==='identity'){
    if(t.kind!=='identity'||t.stage!=='identity'||t.candidates?.length!==1||t.index>0||nameWords(t.name).length<2||!guideValid.has(t.code))return null;
    if(t.reportScale&&t.reportScale!==clean(row.scale))return null;
    const hours=row.daySchedule?.[t.day]?.hours||row.hours||'';
-   if(t.reportHours&&((hours&&reportedHours(hours)!==t.reportHours)||guideHourShiftConflict(t.reportHours,row.turn)))return null;
+   if(t.reportHours&&((hours&&reportedHours(hours)!==t.reportHours)||guideHourShiftConflict(t.reportHours,turnForDay(row,t.day))))return null;
    if(t.code==='P'&&clean(row.scale)==='12X36'&&row.parity!==(t.day%2?'IMPAR':'PAR'))return null;
    if(row.manual?.[t.day]&&v.code!==t.code||v.code&&!['P','FN','FO'].includes(v.code)&&v.code!==t.code)return null;
    if(g.tasks.some(q=>q!==t&&q.day===t.day&&q.scope===t.scope&&q.kind==='identity'&&(q.id===row.id||q.candidates?.includes(row.id))))return null;
@@ -1004,6 +1009,7 @@ function guidePrompt(s,g){
   if(!group||s.closed?.[t.day]){g.tasks.shift();continue}
   guideStage(s,g,t);
   if(g.tasks[0]!==t)continue;
+  if(t.stage==='addDetails'&&!t.addDraft)return guideAddOneTouch(s,g,t);
   if(t.stage==='name'&&!t.suggested&&!(t.candidates?.length)){t.suggested=true;const found=suggestedNames(s.rows.filter(r=>guideActive(r,t.day)&&group.turns.includes(r.turn)),t.name);if(found.length){t.candidates=found.map(r=>r.id);t.index=0;t.stage='identity'}}
   if(t.stage==='done'){g.tasks.shift();continue}
   let r=s.rows.find(x=>x.id===t.id),name=r?.name||t.name||'Colaborador',day=t.day+'/'+s.month.slice(5),head='📋 '+day+' • '+(t.scope==='DIA'?'Diurno':t.scope==='NOITE'?'Noturno':t.scope)+'\n🟠 RECEBIDO • FECHAMENTO BLOQUEADO\nPendências neste turno: '+[...g.tasks,...g.deferred].filter(x=>x.day===t.day&&x.scope===t.scope).length+'\n\n',q='';
@@ -1058,6 +1064,90 @@ function guideFinishTask(s,g,t,code){
 }
 // All new roster data is staged until the supervisor explicitly confirms it.
 // Existing names/matrículas are linked, never duplicated or moved to a different shift.
+function knownTeamPerson(s,t){
+ const alias=clean(t.name),words=nameWords(personName(t.name));
+ if(words.length<2)return {why:'Nome abreviado demais para identificar com segurança.'};
+ const exact=rows=>rows.filter(r=>clean(r.name)===alias),partial=rows=>rows.filter(r=>words.every(w=>nameWords(r.name).includes(w)));
+ const unique=rows=>{const e=exact(rows);return e.length?e:partial(rows)};
+ const all=s.rows||[],direct=unique(all),reference=(s.referencePeople?.month===s.month?s.referencePeople.rows:[])||[],ref=unique(reference);
+ if(direct.length>1||ref.length>1)return {why:'Há mais de um cadastro com este nome.'};
+ if(direct.length===1){if(ref.length&&clean(ref[0].name)!==clean(direct[0].name))return {why:'Cadastro e SRA apontam pessoas diferentes.'};return {row:direct[0],profile:ref[0]}}
+ const ids=new Set(Object.entries(s.aliases||{}).filter(([k])=>k.endsWith('|'+alias)).map(([,id])=>Number(id)));
+ const old=[];
+ for(const [month,archive] of Object.entries(s.archives||{}).sort(([a],[b])=>b.localeCompare(a))){if(month>=s.month)continue;const rows=archive.rows||[],candidates=unique(rows);if(candidates.length===1)old.push(candidates[0]);else if(!candidates.length){const matches=new Set(Object.entries(archive.aliases||{}).filter(([k])=>k.endsWith('|'+alias)).map(([,id])=>Number(id)));if(matches.size===1){const r=rows.find(x=>x.id===[...matches][0]);if(r)old.push(r)}}}
+ for(const r of old){for(const c of all)if(clean(c.name)===clean(r.name)||r.mat&&clean(c.mat)===clean(r.mat))ids.add(c.id);}
+ if(ref.length===1){for(const c of all)if(clean(c.name)===clean(ref[0].name)||ref[0].mat&&clean(c.mat)===clean(ref[0].mat))ids.add(c.id);}
+ if(ids.size===1){const row=all.find(r=>r.id===[...ids][0]);if(row)return {row}}
+ if(ids.size>1)return {why:'Histórico e cadastro possuem vínculos diferentes.'};
+ if(ref.length!==1||!ref[0].active)return {why:'Não encontrei cadastro ativo inequívoco nas fontes disponíveis.'};
+ const profile=ref[0],history=old.find(r=>clean(r.name)===clean(profile.name)||r.mat&&clean(r.mat)===clean(profile.mat));
+ return {profile,history};
+}
+function guideAddKnown(s,g,t){
+ const group=guideGroup(g,t),result=knownTeamPerson(s,t),deny=why=>({ok:false,why});
+ if(!group||!guideValid.has(t.code)||s.closed?.[t.day])return deny('Dia fechado ou ocorrência inválida.');
+ if(result.why)return deny(result.why);
+ let row=result.row,source=result.profile,isNew=!row,transfer=false,target,originalTurn,oldEntries=[];
+ if(row&&(!guideActive(row,t.day)||row.parity==='FORA'))return deny('Cadastro inativo nesta data.');
+ const priorTurn=row?turnForDay(row,t.day):result.history?.turn||source?.turn;
+ target=group.turns.includes(priorTurn)?priorTurn:group.turns.length===1?group.turns[0]:null;
+ if(!target&&group.turns.includes(source?.turn))target=source.turn;
+ if(!target)return deny('O informe não determina um turno único para a inclusão.');
+ const alias=clean(t.name),aliasKey=target+'|'+alias;
+ if((s.aliases?.[aliasKey]&&s.aliases[aliasKey]!==row?.id)||s.rows.some(r=>r.id!==row?.id&&clean(r.name)===alias))return deny('O nome já está ligado a outro cadastro.');
+ if(isNew){
+  if(Object.keys(s.closed||{}).some(x=>+x>=t.day))return deny('Há dias fechados após a entrada.');
+  const id=Math.max(19,...s.rows.map(r=>r.id))+1,sc=clean(source.scale||result.history?.scale);
+  if(source.admitted&&source.admitted>s.month+'-'+String(t.day).padStart(2,'0'))return deny('A admissão é posterior à data do informativo.');
+  if(id>392||!source.mat||!source.job||!['12X36','5X2','6X1','6X2'].includes(sc))return deny('Faltam dados confiáveis ou linha disponível no modelo.');
+  const parity=sc==='12X36'&&['PAR','IMPAR'].includes(result.history?.parity)?result.history.parity:sc==='12X36'?'?':'';
+  row={id,mat:source.mat,name:source.name,job:source.job,scale:sc,turn:target,parity,start:t.day,added:true,days:Array(31).fill('')};
+ }else if(priorTurn!==target){
+  transfer=true;originalTurn=row.turn;
+  if(Object.keys(s.closed||{}).some(x=>+x>=t.day)||Object.keys(row.previousTurns||{}).some(x=>+x>=t.day))return deny('Existe fechamento ou alteração posterior que precisa ser preservado.');
+  if(Object.keys(row.manual||{}).some(x=>+x>=t.day))return deny('Há registro protegido da gestão.');
+  oldEntries=Object.values(s.done||{}).filter(v=>v.day>=t.day&&Object.hasOwn(v.map,row.id)&&v.turn!==target);
+  // Only an inferred P/FO on the reported day may yield to the explicit occurrence.
+  // Later inferred FO is preserved only when the unchanged 12×36 plantão proves it.
+  if(oldEntries.some(v=>v.nominal?.[row.id]||v.day===t.day&&!['P','FO'].includes(v.map[row.id])||v.day>t.day&&(v.map[row.id]!=='FO'||clean(row.scale)!=='12X36'||!['PAR','IMPAR'].includes(row.parity)||row.parity===(v.day%2?'IMPAR':'PAR'))))return deny('Há apontamento nominal ou posterior incompatível no outro turno; gestão deve conferir.');
+  const plan=String(row.days?.[t.day-1]||'').toUpperCase();if(plan&&!['P','FO',t.code].includes(plan))return deny('Apontamento protegido na planilha.');
+ }
+ const backup={row:structuredClone(row),done:oldEntries.map(v=>[v,structuredClone(v)]),tId:t.id,tCandidates:t.candidates};
+ if(isNew)s.rows.push(row);
+ if(transfer){
+  row.previousTurns??={};for(let d=1;d<t.day;d++)row.previousTurns[d]??=originalTurn;
+  row.turn=target;row.missing=false;if(row.hours&&guideHourShiftConflict(reportedHours(row.hours),target))delete row.hours;
+  row.movedAuto??={};
+  for(const v of oldEntries){if(v.day===t.day)removeAutoMember(v,row.id);else row.movedAuto[v.day]={turn:v.turn,code:'FO'};}
+ }
+ t.id=row.id;t.candidates=[row.id];
+ if(!guideForRow(s,g,t,row,t.code)){
+  if(isNew)s.rows.pop();else{for(const k of Object.keys(row))delete row[k];Object.assign(row,backup.row);}
+  for(const [v,before] of backup.done){for(const k of Object.keys(v))delete v[k];Object.assign(v,before)}
+  t.id=backup.tId;t.candidates=backup.tCandidates;return deny('Conflito com apontamento protegido; nada foi alterado.');
+ }
+ s.aliases??={};s.aliases[aliasKey]=row.id;
+ if(transfer||isNew)s.version=Date.now();
+ ;(s.audit??=[]).push({month:s.month,key:t.day+'-'+target,id:row.id,by:g.by,time:Date.now(),action:isNew?'Inclusão pelo cadastro SRA':transfer?'Vínculo de equipe confirmado':'Identidade vinculada',reason:'Adicionar à equipe pelo WhatsApp',actor:group.actor,fromTurn:originalTurn,toTurn:target,oldAuto:backup.done.map(([,v])=>({day:v.day,turn:v.turn,code:v.map[row.id]}))});
+ g.tasks.shift();g.resolved++;
+ // Clear the exact same resolved occurrence for other authorized postings, not unrelated ambiguities.
+ for(const other of Object.values(s.guides||{})){
+  if(other.month!==s.month)continue;
+  const keep=x=>!(x.day===t.day&&x.scope===t.scope&&x.code===t.code&&clean(x.name)===alias&&reconciledIdentity(s,other,x));
+  const before=other.tasks.length+other.deferred.length;other.tasks=other.tasks.filter(keep);other.deferred=other.deferred.filter(keep);other.resolved+=(before-other.tasks.length-other.deferred.length);
+  guideIssueSync(s,other);
+ }
+ if(group.complete&&!g.tasks.some(x=>x.kind==='complete'&&x.day===t.day&&x.scope===t.scope)&&guideFill(s,g,group))guideAddRemaining(s,g,group);
+ guideIssueSync(s,g);
+ return {ok:true,text:'✅ '+row.name+' — '+(transfer||isNew?'adicionado à equipe':'cadastro identificado')+'; '+(guideLabel[t.code]||t.code)+' registrado. Pendência resolvida.'};
+}
+function guideAddOneTouch(s,g,t){
+ const result=guideAddKnown(s,g,t);
+ if(result.ok)return result.text+'\n\n'+guidePrompt(s,g);
+ // No second questionnaire: keep only the real unresolved issue for coordination.
+ t.addBlocked=result.why;t.stage='name';delete t.addDraft;g.deferred.push(g.tasks.shift());guideIssueSync(s,g);
+ return '⚠️ '+t.name+' — '+result.why+' Mantido para conferência da Coordenação, sem inventar dados.\n\n'+guidePrompt(s,g);
+}
 function guideAddDraft(s,g,t,n){
  const group=guideGroup(g,t),fail=message=>message+'\n\n'+guidePrompt(s,g);
  if(!group||t.kind!=='identity'||!guideValid.has(t.code))return fail('Cadastro não disponível para esta pendência.');
@@ -1131,7 +1221,7 @@ function guideAnswer(s,g,text,stamp,bareReply=false){
   if(n==='1'){const id=t.candidates[t.index||0];t.id=id;t.stage='prepare'}
   else if(n==='2'){t.index=(t.index||0)+1;t.stage=t.index<t.candidates.length?'identity':'name'}else return guidePrompt(s,g);
  }else if(t.stage==='name'){
-  if(n==='1'&&t.kind==='identity'&&guideValid.has(t.code)){delete t.addDraft;t.stage='addDetails'}
+  if(n==='1'&&t.kind==='identity'&&guideValid.has(t.code))return guideAddOneTouch(s,g,t);
   else if(n==='2'){t.stage='notTeam'}
   else if(/^NOME\s*:?\s+/.test(n)){
    const input=n.replace(/^NOME\s*:?\s+/,'').trim(),group=guideGroup(g,t);
@@ -1188,7 +1278,7 @@ function guideAnswer(s,g,text,stamp,bareReply=false){
  return prefix+guidePrompt(s,g);
 }
 function guideBegin(s,p,result,role,owner,who,from,stamp){
- const g=guideState(s,who,role.name,from),k=p.day+'|'+p.scope,group=g.groups[k]={day:p.day,scope:p.scope,turns:p.scopeTurns,owner,actor:who,complete:p.complete};
+ const g=guideState(s,who,role.name,from),k=p.day+'|'+p.scope,group=g.groups[k]={day:p.day,scope:p.scope,turns:p.scopeTurns,owner,actor:who,complete:p.complete,parity:p.parity};
  g.stamp=Math.max(g.stamp||0,stamp||0);
  // Remove doubts already answered by the updated report; retain actual divergences.
  const inGroup=t=>t.day===p.day&&t.scope===p.scope,coverage=coverage9(s,p.day),resolved=t=>{if(!inGroup(t))return false;if(t.kind==='complete')return p.complete;if(t.kind==='person'&&t.id)return !coverage.list.find(v=>v.id===t.id)?.why;if(t.kind==='identity'&&t.id){const v=coverage.list.find(v=>v.id===t.id);return v&&v.code===t.code&&!v.why}return false};
@@ -1242,7 +1332,7 @@ function plan(s,txt,role,review=null){
  }
  for(let k of Object.keys(totals))if(totals[k]===null)totals[k]=items.filter(i=>i[0]===k).length;
  for(let k of new Set(['FN','FO',...Object.keys(totals)]))assert(totals[k]===items.filter(i=>i[0]===k).length,'Confira o total e os nomes em '+({FN:'Faltas',FO:'Folgas',FJ:'Atestados'})[k]+'.')
- const projected=s.rows.map(r=>{if(!r.manual?.[day])return r;let days=r.days.slice();days[day-1]=r.manual[day].code;return {...r,days}})
+ const projected=s.rows.map(r=>{const turn=turnForDay(r,day);if(!r.manual?.[day])return {...r,turn};let days=r.days.slice();days[day-1]=r.manual[day].code;return {...r,turn,days}})
  const eligible=projected.filter(r=>(!r.exitDay||day<r.exitDay)&&(!r.start||day>=r.start)&&r.parity!=='FORA')
  const elsewhere=new Set(Object.values(s.done).filter(v=>v.day===day).flatMap(v=>Object.keys(v.map).map(Number)))
  const team=eligible.filter(r=>r.turn===turn&&!elsewhere.has(r.id)&&(!r.parity||r.parity===parity||r.parity==='?'))
@@ -1296,7 +1386,7 @@ function coverage9(s,day){
  const groups={},totals={},list=[]
  for(const r of s.rows||[]){
  if(r.exitDay&&day>=r.exitDay)continue
- const id=String(r.id),entry=map.get(id),turn=entry?.turn||(r.missing&&r.parity==='?'?'SEM TURNO':r.turn),prior=String(r.days[day-1]||'').trim().toUpperCase(),manual=r.manual?.[day]
+ const id=String(r.id),entry=map.get(id),turn=(entry&&!r.movedAuto?.[day]?entry.turn:null)||(r.missing&&r.parity==='?'?'SEM TURNO':turnForDay(r,day)),prior=String(r.days[day-1]||'').trim().toUpperCase(),manual=r.manual?.[day]
  let code=manual?.code||entry?.code||prior,why=''
  if(r.start>day&&!code)code='NI'
  if(clash.has(id))why='Dois turnos confirmados'
@@ -1344,7 +1434,7 @@ function daily(s,day){
  return ['Galeão • Prévia '+day+'/'+s.month.slice(5),'Tratativas '+ok+'/'+total+' • '+pct,'Pendentes '+left,...Object.entries(groups).map(([t,g])=>t+' '+g.ok+'/'+g.total+' • faltam '+g.left),Object.entries(totals).map(([c,n])=>(labels[c]||c)+' '+n).join(' • '),(s.closed?.[day]?'Dia fechado • ':'Em aberto • ')+'Turnos confirmados '+turns.filter(t=>s.done[day+'-'+t]).length+'/3'].join('\n')
 }
 function archive(s){
- s.archives[s.month]={rows:s.rows,done:s.done,model:s.model,closed:s.closed||{},autoReview:s.autoReview||{},guides:s.guides||{},aliases:s.aliases||{},issues:Object.fromEntries(Object.entries(s.issues||{}).filter(([,x])=>x.month===s.month)),version:s.version};s.closed={}
+ s.archives[s.month]={rows:s.rows,done:s.done,model:s.model,closed:s.closed||{},autoReview:s.autoReview||{},guides:s.guides||{},aliases:s.aliases||{},issues:Object.fromEntries(Object.entries(s.issues||{}).filter(([,x])=>x.month===s.month)),version:s.version,referencePeople:s.referencePeople?.month===s.month?s.referencePeople:undefined};s.closed={}
  s.done={};s.pending={};s.autoReview={};s.guides={};s.model=null;s.version=Date.now()
 }
 function revise(s,p,by){
@@ -1448,7 +1538,7 @@ function gigRuntime(pool,admin){
     s.panelRolesV1=true;
    }
    let current=local().slice(0,7)
-   if(s.month&&s.month<current){archive(s);s.month=current;s.roll=true;s.rows=s.rows.map(r=>({...r,manual:{},daySchedule:{},exitDay:r.exitDay?1:undefined,start:1,days:Array(31).fill(''),parity:r.parity==='PAR'||r.parity==='IMPAR'?'?':r.parity}))}
+   if(s.month&&s.month<current){archive(s);s.month=current;s.roll=true;s.rows=s.rows.map(r=>({...r,manual:{},daySchedule:{},previousTurns:{},movedAuto:{},exitDay:r.exitDay?1:undefined,start:1,days:Array(31).fill(''),parity:r.parity==='PAR'||r.parity==='IMPAR'?'?':r.parity}))}
    let result=await fn(s,c)
    if(result!==null)await c.query('UPDATE romeu_gig_v3 SET state=$1 WHERE id=1',[JSON.stringify(s)])
    await c.query('COMMIT');return result
