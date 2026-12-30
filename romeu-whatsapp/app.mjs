@@ -1274,7 +1274,7 @@ function daily(s,day){
  return ['Galeão • Prévia '+day+'/'+s.month.slice(5),'Tratativas '+ok+'/'+total+' • '+pct,'Pendentes '+left,...Object.entries(groups).map(([t,g])=>t+' '+g.ok+'/'+g.total+' • faltam '+g.left),Object.entries(totals).map(([c,n])=>(labels[c]||c)+' '+n).join(' • '),(s.closed?.[day]?'Dia fechado • ':'Em aberto • ')+'Turnos confirmados '+turns.filter(t=>s.done[day+'-'+t]).length+'/3'].join('\n')
 }
 function archive(s){
- s.archives[s.month]={rows:s.rows,done:s.done,model:s.model,closed:s.closed||{},autoReview:s.autoReview||{}};s.closed={}
+ s.archives[s.month]={rows:s.rows,done:s.done,model:s.model,closed:s.closed||{},autoReview:s.autoReview||{},guides:s.guides||{},aliases:s.aliases||{},issues:Object.fromEntries(Object.entries(s.issues||{}).filter(([,x])=>x.month===s.month)),version:s.version};s.closed={}
  s.done={};s.pending={};s.autoReview={};s.guides={};s.model=null;s.version=Date.now()
 }
 function revise(s,p,by){
@@ -1528,7 +1528,15 @@ function gigRuntime(pool,admin){
      const session=true,role=roleFor(s,rec),actor=personFor(s,rec),allowed=permissions[role]||[];
      assert(allowed.includes(b.op),'Seu perfil não permite esta operação. Procure a Coordenação.');
      const auditStart=(s.audit||[]).length;
-    if(['guideOpen','guideReply'].includes(b.op))return panelGuideAction(s,b,rec?.who||null,role,actor);
+    if(['guideOpen','guideReply'].includes(b.op)){
+     if(b.month===s.month)return panelGuideAction(s,b,rec?.who||null,role,actor);
+     const prior=s.archives[b.month];assert(prior?.guides,'Mês arquivado sem fila de conferência disponível.');
+     // Operate on the archived month's own records only; preserve current month's rows and guides.
+     const view={...prior,month:b.month,roll:false,people:s.people,panelPeople:s.panelPeople,audit:s.audit??=[],issues:prior.issues??={},aliases:prior.aliases??={}};
+     const result=panelGuideAction(view,b,rec?.who||null,role,actor);
+     prior.version=view.version;prior.guides=view.guides;prior.issues=view.issues;prior.aliases=view.aliases;
+     return result;
+    }
     if(['import','storeModel','getModel'].includes(b.op)){
      await c.query('CREATE TABLE IF NOT EXISTS romeu_gig_models (month text PRIMARY KEY, data text NOT NULL)')
      if(b.op==='getModel'){
@@ -1699,7 +1707,7 @@ function gigRuntime(pool,admin){
     let view=Object.hasOwn(s.archives,b.view)?s.archives[b.view]:s
     const selected=view===s?s.month:b.view
     const revisions=selected&&view===s?Object.fromEntries(Array.from({length:31},(_,i)=>[i+1,revision9(s,i+1)])):{}
-    return {session,guideCases:view===s?panelGuideCases(s,rec?.who||null,role):[],profile:{name:actor,role,permissions:allowed},revisions,closed:view.closed||{},autoReview:view.autoReview||{},aliases:s.aliases,issues:s.issues,restrict:s.restrict,roll:s.roll,model:!!view.model,audit:(s.audit||[]).filter(x=>x.action&&x.month===selected),month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,panelPeople:role==='COORDENACAO'?s.panelPeople:{},done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
+    return {session,guideCases:view===s?panelGuideCases(s,rec?.who||null,role):panelGuideCases({...view,month:selected,people:s.people},rec?.who||null,role),profile:{name:actor,role,permissions:allowed},revisions,closed:view.closed||{},autoReview:view.autoReview||{},aliases:view===s?s.aliases:view.aliases||{},issues:view===s?s.issues:view.issues||s.issues,restrict:s.restrict,roll:s.roll,model:!!view.model,audit:(s.audit||[]).filter(x=>x.action&&x.month===selected),month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,panelPeople:role==='COORDENACAO'?s.panelPeople:{},done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
    }))
   }catch(e){return respond({error:e.message.startsWith('GIG ')?e.message.slice(4):'Operação indisponível. Tente novamente.'},400)}
  }
