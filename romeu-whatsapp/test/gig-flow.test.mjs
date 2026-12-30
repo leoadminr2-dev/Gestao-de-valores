@@ -145,3 +145,12 @@ test('escala de cadastro SRA preenche plantão completo sem perguntar',()=>{
 test('ferias confirmadas pelo SRA da data continuam, sem inventar data de retorno',()=>{
  const r=row(1,'MARIA SILVA','NOITE','6X1','');r.days[26]='FE';const s=state([r]);s.referencePeople={month:s.month,statusDate:'2026-12-28',rows:[{name:r.name,status:'FERIAS',active:false}]};const t=task(1,r.name,'person','prepare');t.scope='NOITE';const {g}=guide(s,[t],{scope:'NOITE',turns:['NOITE'],complete:true});api.guidePrompt(s,g);assert.equal(s.done['28-NOITE'].map[1],'FE');assert.equal(g.tasks.length,0);assert.equal(r.vacationThrough,undefined)
 });
+test('5x2 noturno fica para manhã, sem alterar turno físico ou presumir presença',()=>{
+ const s=state([row(1,'MARIA SILVA','NOITE','5X2',''),row(2,'ANA SOUZA','MANHA','12X36','PAR')]);const {g,group}=guide(s,[],{complete:true});group.morning5x2=true;
+ const t=task(1,'MARIA SILVA','person','prepare');g.tasks.push(t);api.guidePrompt(s,g);assert.equal(g.tasks[0].stage,'status');assert.equal(s.rows[0].turn,'NOITE');assert.equal(s.done['28-NOITE'],undefined);
+ api.guideAnswer(s,g,'2',2);assert.equal(s.done['28-NOITE'].map[1],'FO');assert.equal(s.rows[0].turn,'NOITE');
+});
+test('informativo noturno não cria P inferida para 5x2, mas preserva presença explícita',()=>{
+ const s=state([row(1,'MARIA SILVA','NOITE','5X2','')]);const p={day:28,scope:'NOITE',scopeTurns:['NOITE'],parity:'PAR',items:[],complete:true,notes:[]};api.autoApply(s,p,'Gestão','actor','test-sender',1,true);assert.equal(s.done['28-NOITE']?.map?.[1],undefined);
+ p.items=[{code:'P',name:'MARIA SILVA'}];api.autoApply(s,p,'Gestão','actor','test-sender',2,true);assert.equal(s.done['28-NOITE'].map[1],'P');
+});
