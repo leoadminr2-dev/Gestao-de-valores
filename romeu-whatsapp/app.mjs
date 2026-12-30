@@ -2429,7 +2429,15 @@ export function gigLiveConfig(env,now=Date.now()){
  const mode=env.GIG_AWARD_PROD_MODE;
  if(!['pilot','batch'].includes(mode)||env.GIG_AWARD_PROD_BILLING!==gigLiveWindow(env)?.billing)return null;
  let rows;
- if(mode==='pilot')rows=[{phone:gigLiveOwner,matricula:'PILOT-OWNER',consent:true}];
+ if(mode==='pilot'){
+  rows=[{phone:gigLiveOwner,matricula:'PILOT-OWNER',consent:true}];
+  // An explicitly authorized, single coordination preview uses the official sender
+  // and the existing pilot campaign, so the owner's invitation cannot be duplicated.
+  if(env.GIG_AWARD_PROD_COORD_PREVIEW==='fabio-bento-single-invite'){
+   const fabio=Object.keys(gigTeamTargets).find(phone=>gigTeamTargets[phone]==='Fábio Bento');
+   if(fabio)rows.push({phone:fabio,matricula:'PILOT-COORD-FABIO',consent:true});
+  }
+ }
  else{
   try{rows=JSON.parse(env.GIG_AWARD_PROD_ROSTER||'[]');}catch{return null;}
   if(!Array.isArray(rows)||rows.length<1||rows.length>22||rows.length!==Number(env.GIG_AWARD_PROD_COUNT))return null;
@@ -2537,6 +2545,7 @@ export async function runGigLiveCampaign(env,pool,fetcher=fetch,now=Date.now()){
  const results=[];
  for(const row of cfg.rows){
   try{
+   if(row.matricula==='PILOT-COORD-FABIO'&&!await gigTeamRegistered(pool,row.phone)){results.push('coordinator_not_registered');console.warn('GIG OFICIAL preview not registered');continue;}
    const claim=await pool.query("INSERT INTO romeu_gig_award_live(campaign,recipient_hash,participant_hash,step,status) VALUES($1,$2,$3,0,'invite_sending') ON CONFLICT DO NOTHING RETURNING step",[cfg.key,gigLiveHash(row.phone),gigLiveHash(row.matricula)]);
    if(claim.rowCount!==1){results.push('already_claimed');continue;}
    const status=await gigLiveDispatch(env,pool,cfg,row.phone,0,gigLiveInvite,fetcher);
