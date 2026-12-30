@@ -150,8 +150,8 @@ test('5x2 noturno fica para manhã, sem alterar turno físico ou presumir presen
  const t=task(1,'MARIA SILVA','person','prepare');g.tasks.push(t);api.guidePrompt(s,g);assert.equal(g.tasks[0].stage,'status');assert.equal(s.rows[0].turn,'NOITE');assert.equal(s.done['28-NOITE'],undefined);
  api.guideAnswer(s,g,'2',2);assert.equal(s.done['28-NOITE'].map[1],'FO');assert.equal(s.rows[0].turn,'NOITE');
 });
-test('informativo noturno não cria P inferida para 5x2, mas preserva presença explícita',()=>{
- const s=state([row(1,'MARIA SILVA','NOITE','5X2','')]);const p={day:28,scope:'NOITE',scopeTurns:['NOITE'],parity:'PAR',items:[],complete:true,notes:[]};api.autoApply(s,p,'Gestão','actor','test-sender',1,true);assert.equal(s.done['28-NOITE']?.map?.[1],undefined);
+test('informativo completo no horário físico resolve 5x2 normalmente, sem pergunta extra',()=>{
+ const s=state([row(1,'MARIA SILVA','NOITE','5X2','')]);const p={day:28,scope:'NOITE',scopeTurns:['NOITE'],parity:'PAR',items:[],complete:true,notes:[]};api.autoApply(s,p,'Gestão','actor','test-sender',1,true);assert.equal(s.done['28-NOITE']?.map?.[1],'P');
  p.items=[{code:'P',name:'MARIA SILVA'}];api.autoApply(s,p,'Gestão','actor','test-sender',2,true);assert.equal(s.done['28-NOITE'].map[1],'P');
 });
 test('plantão oposto não é pendência: FO derivada sem criar informativo ou alterar registro nominal',()=>{
