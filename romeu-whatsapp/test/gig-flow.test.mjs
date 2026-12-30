@@ -19,7 +19,7 @@ const reportedHours=v=>String(v).trim();
 const authority=()=>null;
 `;
 vm.createContext(env);
-vm.runInContext(prefix+block+cov+`globalThis.api={guidePrompt,guideAnswer,guideFill,guidePriorProtected,reconciledIdentity,guideBatchItem,guideText,autoApply,autoMatch,coverage9,dayParity,carryImportedRoster};`,env);
+vm.runInContext(prefix+block+cov+`globalThis.api={guidePrompt,guideAnswer,guideFill,guidePriorProtected,reconciledIdentity,guideBatchItem,guideText,autoApply,autoMatch,coverage9,dayParity,carryImportedRoster,reconcileReferenceRoster};`,env);
 const {api}=env;
 function row(id,name,turn='MANHA',scale='12X36',parity='PAR'){return {id,name,turn,scale,parity,days:Array(31).fill('')}}
 function state(rows){return {month:'2026-12',rows,done:{},guides:{},aliases:{},issues:{},autoReview:{},closed:{},audit:[]}}
@@ -197,4 +197,10 @@ test('RF inline, apoio genérico e encarregada não viram nomes inexistentes',()
 
 test('fila antiga não cobra situação de colaborador excluído ou antes da admissão',()=>{
  const a={...row(1,'ANA TESTE'),exitDay:1},b={...row(2,'MARIA TESTE'),start:29},s=state([a,b]);const {g}=guide(s,[task(1,a.name,'person','prepare'),task(2,b.name,'person','prepare')]);api.guidePrompt(s,g);assert.equal(g.tasks.length,0);assert.deepEqual(s.done,{});
+});
+
+test('importar referência SRA enriquece automaticamente identidade e campos ausentes sem pisar em escala ou presença',()=>{
+ const a={...row(20,'ANA TESTE','MANHA','5X2',''),job:''};a.days[0]='P';const b={...row(21,'JOAO TESTE','MANHA','','?'),missing:true};const c={...row(22,'MARIA TESTE'),mat:'999'};const d={...row(23,'HOMONIMO TESTE')},e={...row(24,'HOMONIMO TESTE')};const refs=[{name:'ANA TESTE',mat:'123',job:'ASG',scale:'12X36',turn:'NOITE',status:'NORMAL'},{name:'JOAO TESTE',mat:'456',job:'OPERADOR',scale:'12X36',turn:'NOITE',status:'NORMAL'},{name:'MARIA TESTE',mat:'789',job:'ASG',status:'NORMAL'},{name:'HOMONIMO TESTE',mat:'888',job:'ASG',status:'NORMAL'}];
+ const x=api.reconcileReferenceRoster([a,b,c,d,e],refs,{schedule:true});assert.equal(x.mat,2);assert.equal(x.scale,1);assert.equal(x.turn,1);assert.equal(a.mat,'123');assert.equal(a.scale,'5X2');assert.equal(a.turn,'MANHA');assert.equal(a.days[0],'P');assert.equal(b.scale,'12X36');assert.equal(b.turn,'NOITE');assert.equal(b.parity,'?');assert.equal(c.mat,'999');assert.equal(d.mat,undefined);assert.equal(e.mat,undefined);
+ const stale=row(30,'JOAO TESTE','MANHA','','?');stale.missing=true;api.reconcileReferenceRoster([stale],refs,{schedule:false});assert.equal(stale.mat,'456');assert.equal(stale.scale,'');assert.equal(stale.turn,'MANHA');
 });
