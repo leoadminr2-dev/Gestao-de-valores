@@ -715,6 +715,7 @@ function autoApply(s,p,by,who,from,now,owner=false){
   const date=s.month+'-'+String(day).padStart(2,'0');
   if(!next&&/^20\d{2}-\d{2}-\d{2}$/.test(r.vacationThrough||'')&&date<=r.vacationThrough&&!prior)next='FE';
   if(!next&&p.complete&&!needsComplete){
+   if(isFiveTwo(r)&&(p.scope==='NOITE'||!owner&&s.people?.[who]&&!morningRole(s.people[who],p.scope,false)))continue;
    if(!guideScheduled(r)||r.missing||guidePriorProtected(s,r,day))continue;
    if(clean(r.scale)==='12X36'&&r.parity!==p.parity)next='FO';
    else if(prior==='FN'||prior==='FO')next=prior;
@@ -802,13 +803,23 @@ function guideState(s,who,by,from){
  g.by=by;g.from=from;return g;
 }
 function guideGroup(g,t){return g.groups[t.day+'|'+t.scope]}
+const isFiveTwo=r=>clean(r?.scale).replace(/×/g,'X').replace(/\s/g,'')==='5X2';
+const treatmentClass=(r,day)=>isFiveTwo(r)?'5X2':clean(r?.scale)==='12X36'&&['PAR','IMPAR'].includes(r.daySchedule?.[day]?.parity||r.parity)?r.daySchedule?.[day]?.parity||r.parity:'OUTROS';
+const morningRole=(role,scope,owner)=>owner?['DIA','MANHA','GERAL'].includes(scope):role?.turn==='MANHA';
+function treatmentRow(group,r,day,turn){
+ if(!r)return false;
+ if(isFiveTwo(r)&&typeof group.morning5x2==='boolean')return group.morning5x2;
+ return group.turns.includes(turn||turnForDay(r,day));
+}
+function guideRowAllowed(group,r,day){return group.turns.includes(turnForDay(r,day))||group.morning5x2===true&&isFiveTwo(r)}
+
 function guideAdd(g,t,front=false){
  t.stage??=t.kind==='identity'?(t.candidates?.length?'identity':'name'):t.kind==='complete'?'complete':t.kind==='protected'?'protected':'prepare';
  t.key=guideId(t);if([...g.tasks,...g.deferred].some(x=>x.key===t.key))return;
  if(front)g.tasks.unshift(t);else g.tasks.push(t);
 }
 function guideForRow(s,g,t,r,code,knownOld=null){
- const group=guideGroup(g,t);if(!group||!guideActive(r,t.day)||!group.turns.includes(turnForDay(r,t.day)))return false;
+ const group=guideGroup(g,t);if(!group||!guideActive(r,t.day)||!(t.kind==='person'?guideRowAllowed(group,r,t.day):group.turns.includes(turnForDay(r,t.day))))return false;
  if(s.closed?.[t.day])return false;
  const old=knownOld||coverage9(s,t.day).list.find(x=>x.id===r.id);
  if(r.manual?.[t.day]&&old?.code!==code)return false;
@@ -817,7 +828,7 @@ function guideForRow(s,g,t,r,code,knownOld=null){
   if(!(t.kind==='identity'&&old.code==='SUS'&&['FN','FJ','FO'].includes(code)&&entry?.actor===group.actor&&group.turns.includes(entry.turn)))return false;
  }
  if(old?.why==='Dois turnos confirmados')return false;
- const elsewhere=Object.values(s.done).find(v=>v.day===t.day&&Object.hasOwn(v.map,r.id)&&!group.turns.includes(v.turn)&&!movedAutoEntry(r,v,t.day));
+ const elsewhere=Object.values(s.done).find(v=>v.day===t.day&&Object.hasOwn(v.map,r.id)&&!group.turns.includes(v.turn)&&!(t.kind==='person'&&group.morning5x2&&isFiveTwo(r)&&v.turn===turnForDay(r,t.day))&&!movedAutoEntry(r,v,t.day));
  if(elsewhere)return false;
  if(!r.manual?.[t.day]){
   for(const prior of Object.values(s.done))if(prior.day===t.day&&movedAutoEntry(r,prior,t.day)&&prior.turn!==turnForDay(r,t.day)){removeAutoMember(prior,r.id);delete r.movedAuto[t.day];}
@@ -858,7 +869,7 @@ function guideAddRemaining(s,g,group){
  if(s.closed?.[group.day])return;
  const cov=coverage9(s,group.day);
  const waiting=new Set([...g.tasks,...g.deferred].filter(x=>x.day===group.day&&x.scope===group.scope&&x.kind==='identity').flatMap(x=>x.candidates||[]));
- for(const r of cov.list.filter(v=>v.why&&(group.turns.includes(v.turn)||v.turn==='SEM TURNO'&&group.owner&&group.turns.includes(s.rows.find(x=>x.id===v.id)?.turn)))){
+ for(const r of cov.list.filter(v=>v.why&&(treatmentRow(group,s.rows.find(x=>x.id===v.id),group.day,v.turn)||v.turn==='SEM TURNO'&&group.owner&&group.turns.includes(s.rows.find(x=>x.id===v.id)?.turn)))){
   const row=s.rows.find(x=>x.id===r.id);if(!guideActive(row,group.day)||waiting.has(r.id))continue;
   guideAdd(g,{kind:'person',day:group.day,scope:group.scope,id:r.id,name:row.name,stage:'prepare'});
  }
@@ -869,7 +880,7 @@ function guideFill(s,g,group){
  if(openIdentity)return false;
  for(const v of coverage9(s,group.day).list){
   const r=s.rows.find(x=>x.id===v.id);
-  if(!group.turns.includes(v.turn)||!guideActive(r,group.day)||!guideScheduled(r)||r.parity==='FORA'||r.missing||s.autoReview?.[group.day]?.[r.id]||v.code||guidePriorProtected(s,r,group.day))continue;
+  if(!treatmentRow(group,r,group.day,v.turn)||!group.turns.includes(v.turn)||!guideActive(r,group.day)||!guideScheduled(r)||r.parity==='FORA'||r.missing||s.autoReview?.[group.day]?.[r.id]||v.code||guidePriorProtected(s,r,group.day))continue;
   const code=clean(r.scale)==='12X36'&&r.parity!==(group.day%2?'IMPAR':'PAR')?'FO':'P';
   guideForRow(s,g,{day:group.day,scope:group.scope,kind:'person'},r,code,v);
  }
@@ -897,7 +908,7 @@ function guideNext(s,g,t,r){
  }else{
   const group=guideGroup(g,t),v=coverage9(s,t.day).list.find(x=>x.id===r.id);
   const pendingAbsence=[...g.tasks,...g.deferred].some(x=>x!==t&&x.day===t.day&&x.scope===t.scope&&x.kind==='identity'&&x.code!=='P');
-  if(group?.complete&&!pendingAbsence&&!v?.code&&!s.autoReview?.[t.day]?.[r.id]&&guideScheduled(r)&&r.parity!=='FORA'&&!guidePriorProtected(s,r,t.day)){
+  if(group?.complete&&group.turns.includes(turnForDay(r,t.day))&&!pendingAbsence&&!v?.code&&!s.autoReview?.[t.day]?.[r.id]&&guideScheduled(r)&&r.parity!=='FORA'&&!guidePriorProtected(s,r,t.day)){
    const code=clean(r.scale)==='12X36'&&r.parity!==(t.day%2?'IMPAR':'PAR')?'FO':'P';
    if(guideFinishTask(s,g,t,code))t.stage='done';
   }else t.stage='status';
@@ -1061,7 +1072,7 @@ function guideSubmissionStatus(s,g,key){
  if(!group)return {open:0,left:0,complete:false};
  const all=Object.values(s.guides||{}).filter(x=>x.month===s.month).flatMap(x=>[...(x.tasks||[]),...(x.deferred||[])]);
  const open=all.filter(t=>t.day===group.day&&t.scope===group.scope).length;
- const left=coverage9(s,group.day).list.filter(r=>group.turns.includes(r.turn)&&r.why).length;
+ const left=coverage9(s,group.day).list.filter(r=>treatmentRow(group,s.rows.find(x=>x.id===r.id),group.day,r.turn)&&r.why).length;
  return {open,left,complete:group.complete===true&&open===0&&left===0};
 }
 function autoAddExactReference(s,g,t){
@@ -1415,13 +1426,22 @@ function guideAnswer(s,g,text,stamp,bareReply=false){
  return prefix+guidePrompt(s,g);
 }
 function guideBegin(s,p,result,role,owner,who,from,stamp){
- const g=guideState(s,who,role.name,from),k=p.day+'|'+p.scope,group=g.groups[k]={day:p.day,scope:p.scope,turns:p.scopeTurns,owner,actor:who,complete:p.complete,parity:p.parity};
+ const g=guideState(s,who,role.name,from),k=p.day+'|'+p.scope,group=g.groups[k]={day:p.day,scope:p.scope,turns:p.scopeTurns,owner,actor:who,complete:p.complete,parity:p.parity,morning5x2:morningRole(role,p.scope,owner)};
  g.stamp=Math.max(g.stamp||0,stamp||0);
  // Remove doubts already answered by the updated report; retain actual divergences.
  const inGroup=t=>t.day===p.day&&t.scope===p.scope,coverage=coverage9(s,p.day),resolved=t=>{if(!inGroup(t))return false;if(t.kind==='complete')return p.complete;if(t.kind==='person'&&t.id)return !coverage.list.find(v=>v.id===t.id)?.why;if(t.kind==='identity'&&t.id){const v=coverage.list.find(v=>v.id===t.id);return v&&v.code===t.code&&!v.why}return false};
  g.tasks=g.tasks.filter(t=>!resolved(t));g.deferred=g.deferred.filter(t=>!resolved(t));
  const items=result.follow||[];
- for(const item of items)guideAdd(g,{...item,day:p.day,scope:p.scope});
+ for(const item of items){
+ const r=item.id&&s.rows.find(x=>x.id===item.id);
+ if(r&&item.kind==='person'&&isFiveTwo(r)&&!group.morning5x2){
+  const morning=Object.values(s.guides||{}).find(q=>q.month===s.month&&Object.values(q.groups||{}).some(a=>a.day===p.day&&a.morning5x2));
+  const dest=morning&&Object.values(morning.groups).find(a=>a.day===p.day&&a.morning5x2);
+  if(dest){guideAdd(morning,{...item,day:p.day,scope:dest.scope});guideIssueSync(s,morning);}
+  continue; // stays visible in the shared morning pending panel if no morning group exists yet
+ }
+ guideAdd(g,{...item,day:p.day,scope:p.scope});
+ }
  if(!p.complete&&coverage9(s,p.day).list.some(v=>v.why&&(p.scopeTurns.includes(v.turn)||v.turn==='SEM TURNO'&&owner)))guideAdd(g,{kind:'complete',day:p.day,scope:p.scope});
  else if(!result.needsComplete)guideAddRemaining(s,g,group);
  guideIssueSync(s,g);return g;
@@ -1435,8 +1455,8 @@ function guideRestart(s,role,owner,who,from,text,stamp){
   assert(!s.closed?.[day],'Dia fechado. Consulte a gestão.');
   const scopes=guideScope(role,owner).filter(Boolean);assert(scopes.length,'Turno não autorizado.');
   // Existing guided cases remain bound to the sender, but management can explicitly resume its own full-day review.
-  const scope=owner?'GERAL':scopes.length>1?'DIA':scopes[0];let group=g.groups[day+'|'+scope]={day,scope,turns:scopes,owner,actor:who,complete:false};
-  if(coverage9(s,day).list.some(v=>v.why&&scopes.includes(v.turn)))guideAdd(g,{kind:'complete',day,scope});
+  const scope=owner?'GERAL':scopes.length>1?'DIA':scopes[0];let group=g.groups[day+'|'+scope]={day,scope,turns:scopes,owner,actor:who,complete:false,morning5x2:morningRole(role,scope,owner)};
+  if(coverage9(s,day).list.some(v=>v.why&&scopes.includes(v.turn)))guideAdd(g,{kind:'complete',day,scope});else if(group.morning5x2)guideAddRemaining(s,g,group);
   else if(![...g.tasks,...g.deferred].some(x=>x.day===day))return '✅ Efetivo conferido. Nenhuma divergência em aberto neste dia e turno.';
   g.reviewKeys=Object.keys(g.groups).filter(k=>k.startsWith(day+'|'));
  }else{delete g.reviewKeys;if(g.deferred.length)g.tasks.push(...g.deferred.splice(0))}
@@ -1583,8 +1603,14 @@ function revise(s,p,by){
 }
 // Follow-up after a received report; never infer attendance from a reminder.
 // The site and WhatsApp share exactly the same guided queue. Neither channel may discard unresolved items.
+function caseTreatmentCounts(s,g,group){
+ const counts={PAR:0,IMPAR:0,'5X2':0,OUTROS:0},seen=new Set();
+ for(const t of [...g.tasks,...g.deferred])if(t.day===group.day&&t.scope===group.scope){const r=s.rows.find(r=>r.id===t.id)||reportIdentity(s,t);const k=r?treatmentClass(r,group.day):group.day%2?'IMPAR':'PAR';counts[k]++;if(r)seen.add(r.id)}
+ for(const v of coverage9(s,group.day).list){const r=s.rows.find(r=>r.id===v.id);if(v.why&&r&&!seen.has(r.id)&&treatmentRow(group,r,group.day,v.turn))counts[treatmentClass(r,group.day)]++;}
+ return counts;
+}
 function panelGuideCases(s,who,role){
- return Object.entries(s.guides||{}).filter(([id,g])=>g.month===s.month&&(role==='COORDENACAO'||id===who)).flatMap(([id,g])=>Object.entries(g.groups||{}).filter(([key,group])=>!s.closed?.[group.day]).map(([key,group])=>({id,key,day:group.day,scope:group.scope,by:s.people?.[id]?.name||g.by,status:guideSubmissionStatus(s,g,key)}))).filter(x=>!x.status.complete);
+ return Object.entries(s.guides||{}).filter(([id,g])=>g.month===s.month&&(role==='COORDENACAO'||id===who)).flatMap(([id,g])=>Object.entries(g.groups||{}).filter(([key,group])=>!s.closed?.[group.day]).map(([key,group])=>({id,key,day:group.day,scope:group.scope,by:s.people?.[id]?.name||g.by,status:guideSubmissionStatus(s,g,key),treatments:caseTreatmentCounts(s,g,group)}))).filter(x=>!x.status.complete);
 }
 function panelGuideView(s,g,key,answer){
  const spec=guideFormSpec(s,g),t=g.tasks?.[0],current=t&&t.day+'|'+t.scope===key;
@@ -1626,6 +1652,7 @@ function guideReminder(s,who,g,admin,now,hour){
   const group=guideGroup(g,t);
   if(!group||s.closed?.[t.day]||!group.turns.every(x=>scopes.includes(x)))continue;
   if(t.kind==='person'&&t.id){
+   if(isFiveTwo(s.rows.find(r=>r.id===t.id))&&role.turn!=='MANHA')continue;
    if(!coverage.has(t.day))coverage.set(t.day,coverage9(s,t.day));
    const entry=coverage.get(t.day).list.find(x=>x.id===t.id);
    if(entry&&!entry.why)continue;
@@ -1648,7 +1675,7 @@ function gigRuntime(pool,admin){
  const roleFor=(s,rec)=>!rec||rec.owner?'COORDENACAO':userRole(s,rec.who);
  const personFor=(s,rec)=>!rec||rec.owner?'Leonardo Moreira':(s.panelPeople?.[rec.who]?.name||s.people[rec.who]?.name||'Contato autorizado');
  const permissions={
- COORDENACAO:['read','guideOpen','guideReply','import','storeModel','getModel','add','alias','reviewShift','dismiss','restrict','correct','register','remove','panelRegister','panelRemove','panelRole','excludeEmployee','restoreEmployee','edit','mark','closeDay','unlockDay','profile','reopen'],
+ COORDENACAO:['read','guideOpen','guideReply','import','storeReference','storeModel','getModel','add','alias','reviewShift','dismiss','restrict','correct','register','remove','panelRegister','panelRemove','panelRole','excludeEmployee','restoreEmployee','edit','mark','closeDay','unlockDay','profile','reopen'],
  SUPERVISAO:['read','guideOpen','guideReply','alias','reviewShift','dismiss','correct','edit','mark','profile'],
  ENCARREGADO:['read','guideOpen','guideReply','reviewShift','dismiss','mark'],
  VISITANTE:[]
@@ -1834,6 +1861,17 @@ function gigRuntime(pool,admin){
      prior.version=view.version;prior.guides=view.guides;prior.issues=view.issues;prior.aliases=view.aliases;
      return result;
     }
+    if(b.op==='storeReference'){
+     assert(b.month===s.month&&!s.roll&&/^20\d{2}-\d{2}-\d{2}$/.test(b.statusDate||'')&&b.statusDate.startsWith(s.month)&&b.statusDate<=local().slice(0,10),'Confira a data da SRA e o mês aberto.');
+     assert(Array.isArray(b.rows)&&b.rows.length>0&&b.rows.length<=400,'Selecione somente a SRA do contrato Galeão.');
+     const mats=new Set(),rows=b.rows.map(x=>{
+      const name=clean(x.name),mat=clean(x.mat),job=clean(x.job),scale=clean(x.scale),turn=clean(x.turn),status=clean(x.status),admitted=String(x.admitted||'');
+      assert(name.length>=3&&name.length<=110&&/^\d{1,20}$/.test(mat)&&!mats.has(mat)&&job.length>0&&job.length<=90&&['','12X36','5X2','6X1','6X2'].includes(scale)&&['',...turns].includes(turn)&&['NORMAL','FERIAS','AFASTADO','DESLIGADO','OUTROS'].includes(status)&&(!admitted||/^20\d{2}-\d{2}-\d{2}$/.test(admitted)),'Confira a matrícula, função, situação e escala na SRA.');
+      mats.add(mat);return {name,mat,job,scale,turn,status,admitted,active:status==='NORMAL'}
+     });
+     s.referencePeople={month:s.month,source:'SRA importada pela Coordenação',statusDate:b.statusDate,rows};
+     (s.audit??=[]).push({month:s.month,key:'SRA',by:actor,time:Date.now(),action:'SRA atualizada',reason:rows.length+' registros operacionais'});
+    }
     if(['import','storeModel','getModel'].includes(b.op)){
      await c.query('CREATE TABLE IF NOT EXISTS romeu_gig_models (month text PRIMARY KEY, data text NOT NULL)')
      if(b.op==='getModel'){
@@ -1965,6 +2003,7 @@ function gigRuntime(pool,admin){
         for(const id of b.ids){
          let r=s.rows.find(x=>x.id===id),v=coverage.list.find(x=>x.id===id)
          assert(r&&v&&(!r.start||r.start<=day)&&v.why!=='Dois turnos confirmados','Há cadastro fora do período ou duplicado.')
+         assert(!isFiveTwo(r)||role==='COORDENACAO'||s.people[rec?.who]?.turn==='MANHA','Tratativas 5×2 são da supervisão da manhã ou Coordenação.');
          const reset=b.code==='RESET'
          assert(!reset||r.manual?.[day],'Só é possível desfazer um apontamento manual.')
          assert(v.turn!=='SEM TURNO','Defina o turno no cadastro antes de lançar.');const old=v.code,entry=Object.values(s.done).find(x=>x.day===day&&x.map[id])
@@ -2004,7 +2043,7 @@ function gigRuntime(pool,admin){
     let view=Object.hasOwn(s.archives,b.view)?s.archives[b.view]:s
     const selected=view===s?s.month:b.view
     const revisions=selected&&view===s?Object.fromEntries(Array.from({length:31},(_,i)=>[i+1,revision9(s,i+1)])):{}
-    return {session,guideCases:view===s?panelGuideCases(s,rec?.who||null,role):panelGuideCases({...view,month:selected,people:s.people},rec?.who||null,role),profile:{name:actor,role,permissions:allowed},revisions,closed:view.closed||{},autoReview:view.autoReview||{},aliases:view===s?s.aliases:view.aliases||{},issues:view===s?s.issues:view.issues||s.issues,restrict:s.restrict,roll:s.roll,model:!!view.model,audit:(s.audit||[]).filter(x=>x.action&&x.month===selected),month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,panelPeople:role==='COORDENACAO'?s.panelPeople:{},done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
+    return {session,guideCases:view===s?panelGuideCases(s,rec?.who||null,role):panelGuideCases({...view,month:selected,people:s.people},rec?.who||null,role),referenceStatus:view===s&&s.referencePeople?.month===s.month?{date:s.referencePeople.statusDate||'',count:s.referencePeople.rows?.length||0}:null,profile:{name:actor,role,permissions:allowed,treatmentWindow:role==='COORDENACAO'?'GERAL':s.people[rec?.who]?.turn||''},revisions,closed:view.closed||{},autoReview:view.autoReview||{},aliases:view===s?s.aliases:view.aliases||{},issues:view===s?s.issues:view.issues||s.issues,restrict:s.restrict,roll:s.roll,model:!!view.model,audit:(s.audit||[]).filter(x=>x.action&&x.month===selected),month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,panelPeople:role==='COORDENACAO'?s.panelPeople:{},done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
    }))
   }catch(e){return respond({error:e.message.startsWith('GIG ')?e.message.slice(4):'Operação indisponível. Tente novamente.'},400)}
  }
