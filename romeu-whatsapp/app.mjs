@@ -1609,6 +1609,20 @@ function deadlineCoverage(s,day,clock=local()){
  return {...raw,groups,list,waiting:list.filter(x=>x.waiting).length,left:list.filter(x=>x.pending).length};
 }
 
+// Reporting is scoped to the actual operating plantão; the ledger remains complete.
+function operationalCoverage(s,day,clock=local()){
+ const raw=deadlineCoverage(s,day,clock),par=dayParity(s,day),roster=new Map((s.rows||[]).map(r=>[String(r.id),r])),modern=s.month!=='2026-12'||day>=16;
+ const list=raw.list.filter(x=>{
+  const r=roster.get(String(x.id));if(!r||!modern||!par)return true;
+  const sc=clean(r.daySchedule?.[day]?.scale||r.scale).replace(/×/g,'X').replaceAll(' ',''),rp=r.daySchedule?.[day]?.parity??r.parity;
+  if(sc!=='12X36'||!['PAR','IMPAR'].includes(rp)||rp===par)return true;
+  return !!(x.why&&x.why!=='Outro plantão'&&s.autoReview?.[day]?.[x.id]||x.code&&!['FO','NI'].includes(x.code)&&(r.manual?.[day]||Object.values(s.done||{}).some(v=>v.day===day&&v.nominal?.[x.id]===x.code)));
+ });
+ const groups={},totals={};let ok=0,left=0,waiting=0;
+ for(const x of list){const g=groups[x.turn]??={total:0,ok:0,left:0,waiting:0};g.total++;if(x.waiting){g.waiting++;waiting++;}else if(x.why){g.left++;left++;}else{g.ok++;ok++;totals[x.code]=(totals[x.code]||0)+1;}}
+ return {...raw,list,groups,totals,total:list.length,ok,left,waiting,pct:list.length?(100*ok/list.length).toFixed(1).replace('.',',')+'%':'—'};
+}
+
 function revision9(s,day){return hash(JSON.stringify([s.month,day,s.version,s.closed?.[day]?.time||0,dayCoverage(s,day).list.map(v=>[v.id,v.code,v.turn,v.why,v.source,v.name]),Object.values(s.done).filter(x=>x.day===day).map(x=>x.time)]))}
 function query9(t){return /^(?:QUEM (?:AINDA )?ESTA SEM APONTAMENTO|QUANTAS FALTAS TIVEMOS HOJE|QUAL (?:O )?ABSENTEISMO (?:DESTE|DO) MES|QUAIS SUPERVISORES AINDA NAO ENVIARAM O EFETIVO|COMO ESTA O FECHAMENTO DE ONTEM|PENDENTES GIG|FALTAS GIG|ABSENTEISMO GIG|SUPERVISORES GIG|RESUMO ONTEM)\??$/.test(clean(t).replace(/^ROMEU[, ]+/,''))}
 function answer9(s,text){
@@ -1619,7 +1633,7 @@ function answer9(s,text){
  return view?daily({...view,month},+prev.slice(8,10)):'Período indisponível.'
  }
  if(s.month!==dt.slice(0,7)||s.roll)return 'Confira a importação da frequência do mês.'
- const a=deadlineCoverage(s,day)
+ const a=operationalCoverage(s,day)
  if(t.includes('ABSENTEISMO')){
  let n=0,d=0
  for(let i=1;i<=day;i++){let c=dayCoverage(s,i).totals;let x=(c.FJ||0)+(c.FN||0);n+=x;d+=x+(c.P||0)}
@@ -1637,9 +1651,11 @@ function answer9(s,text){
 }
 function daily(s,day){
  if(!s.month||!Number.isInteger(day)||day<1||day>new Date(+s.month.slice(0,4),+s.month.slice(5),0).getDate())return 'Confira o dia solicitado.'
- const {total,ok,left,waiting,pct,groups,totals}=deadlineCoverage(s,day)
- const labels={P:'Presenças',FN:'Faltas',FO:'Folgas',FJ:'Atestados',IN:'INSS',FE:'Férias',NI:'Não iniciado',SUS:'Suspensão',DH:'Declaração de horas',DES:'Desligado'}
- return ['Galeão • Prévia '+day+'/'+s.month.slice(5),'Tratativas '+ok+'/'+total+' • '+pct,'Pendentes '+left+' • Aguardando efetivo '+waiting,...Object.entries(groups).map(([t,g])=>t+' '+g.ok+'/'+g.total+' • pendentes '+g.left+(g.waiting?' • aguardando '+g.waiting:'')),Object.entries(totals).map(([c,n])=>(labels[c]||c)+' '+n).join(' • '),(s.closed?.[day]?'Dia fechado • ':'Em aberto • ')+'Turnos confirmados '+turns.filter(t=>s.done[day+'-'+t]).length+'/3'].join('\n')
+ const {total,ok,left,waiting,pct,groups,totals}=operationalCoverage(s,day),modern=s.month!=='2026-12'||day>=16,windows=modern?['DIA','NOITE']:turns,physical={};
+ for(const [t,g] of Object.entries(groups)){const k=modern&&['MANHA','TARDE'].includes(t)?'DIA':t,v=physical[k]??={ok:0,total:0,left:0,waiting:0};for(const key of Object.keys(v))v[key]+=g[key]||0;}
+ const confirmed=windows.filter(t=>(t==='DIA'?physicalTurns(t):[t]).every(x=>s.done[day+'-'+x])).length,par=dayParity(s,day);
+ const labels={P:'Presenças',FN:'Faltas',FO:'Folgas',FJ:'Atestados',IN:'INSS',FE:'Férias',NI:'Não iniciado',SUS:'Suspensão',DH:'Declaração de horas',DES:'Desligado'};
+ return ['Galeão • Prévia '+day+'/'+s.month.slice(5)+(modern&&par?' • Plantão '+par:''),'Tratativas '+ok+'/'+total+' • '+pct,'Pendentes '+left+' • Aguardando efetivo '+waiting,...Object.entries(physical).map(([t,g])=>(t==='DIA'?'Diurno 06h–18h':t==='NOITE'?'Noturno 18h–06h':t)+' '+g.ok+'/'+g.total+' • pendentes '+g.left+(g.waiting?' • aguardando '+g.waiting:'')),Object.entries(totals).map(([c,n])=>(labels[c]||c)+' '+n).join(' • '),(s.closed?.[day]?'Dia fechado • ':'Em aberto • ')+'Horários confirmados '+confirmed+'/'+windows.length].join('\n')
 }
 function archive(s){
  s.archives[s.month]={rows:s.rows,done:s.done,model:s.model,closed:s.closed||{},autoReview:s.autoReview||{},guides:s.guides||{},aliases:s.aliases||{},issues:Object.fromEntries(Object.entries(s.issues||{}).filter(([,x])=>x.month===s.month)),version:s.version,plantaoCalendar:s.plantaoCalendar||{},referencePeople:s.referencePeople?.month===s.month?s.referencePeople:undefined};s.closed={}
@@ -1767,7 +1783,8 @@ function gigRuntime(pool,admin){
   return tx(s=>{
    let owner=admin(from),role=owner?{name:'Gestão'}:s.people[who]
    let known=!!role;if(!role)role={name:'WhatsApp • '+from.slice(-4)}
-    if(channel==='official'&&(!known||userRole(s,who)==='VISITANTE')&&!(t==='PAINEL GIG'&&panelAllowed(s,who)&&userRole(s,who)!=='VISITANTE'))return null;
+    const coordinator=panelAllowed(s,who)&&userRole(s,who)==='COORDENACAO',coordQuery=coordinator&&(query9(t)||/^RESUMO GIG(?: \d{1,2}\/\d{1,2}(?:\/\d{4})?)?$/.test(t));
+    if(channel==='official'&&(!known||userRole(s,who)==='VISITANTE')&&!(t==='PAINEL GIG'&&panelAllowed(s,who)&&userRole(s,who)!=='VISITANTE')&&!coordQuery)return null;
    if(s.seen[mid])return s.seen[mid].sent?'':s.seen[mid].reply;
     if((known||panelAllowed(s,who))&&Number.isFinite(stamp)&&stamp*1000<=now+60000&&stamp*1000>now-23*3600000){
       s.freqChannels??={};
@@ -1805,8 +1822,8 @@ function gigRuntime(pool,admin){
      for(const [key,record] of Object.entries(s.codes))if(record.who===who)delete s.codes[key];
      s.codes[hash(ticket)]={who,owner,exp:now+15*60*1000};
      reply='ASSISTENTE ADMINISTRATIVO - GIG\nAcesse o painel completo pelo seu link pessoal (válido por 15 minutos). Não compartilhe.\n'+origin+'/#acesso='+ticket;
-    }else if(known&&/^(?:CONTINUAR GIG|REVISAR GIG(?: \d{1,2}\/\d{1,2}(?:\/\d{4})?)?)$/.test(t)){assert(s.month&&!s.roll,'Confira o mês aberto.');reply=guideRestart(s,role,owner,who,from,t,stamp)}else if(guideText(t)&&known&&s.guides?.[who]?.month===s.month&&s.guides[who].tasks.length&&!pending?.change){const g=s.guides[who],group=guideGroup(g,g.tasks[0]);assert(group&&(owner||group.turns.every(turn=>guideScope(role,owner).includes(turn))),'Este turno não está no seu cadastro.');reply=guideAnswer(s,g,t,stamp,bare)}else if(guideText(t)&&!['SIM'].includes(t)&&!pending){return null}else if(query9(t)){reply=owner?answer9(s,t):'Consulta restrita à gestão.'}else if(t.startsWith('RESUMO GIG')||t==='ATIVAR ALERTAS GIG'||t==='PARAR ALERTAS GIG'){
-     if(!known)return 'Disponível para a gestão e lideranças cadastradas.'
+    }else if(known&&/^(?:CONTINUAR GIG|REVISAR GIG(?: \d{1,2}\/\d{1,2}(?:\/\d{4})?)?)$/.test(t)){assert(s.month&&!s.roll,'Confira o mês aberto.');reply=guideRestart(s,role,owner,who,from,t,stamp)}else if(guideText(t)&&known&&s.guides?.[who]?.month===s.month&&s.guides[who].tasks.length&&!pending?.change){const g=s.guides[who],group=guideGroup(g,g.tasks[0]);assert(group&&(owner||group.turns.every(turn=>guideScope(role,owner).includes(turn))),'Este turno não está no seu cadastro.');reply=guideAnswer(s,g,t,stamp,bare)}else if(guideText(t)&&!['SIM'].includes(t)&&!pending){return null}else if(query9(t)){reply=owner||coordinator?answer9(s,t):'Consulta restrita à gestão.'}else if(t.startsWith('RESUMO GIG')||t==='ATIVAR ALERTAS GIG'||t==='PARAR ALERTAS GIG'){
+     if(!known&&!coordQuery)return 'Disponível para a gestão e lideranças cadastradas.'
      if(t.startsWith('RESUMO GIG')){
       let m=t.match(/^RESUMO GIG(?: (\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?)?$/)
       if(!m)reply='Use RESUMO GIG ou RESUMO GIG DD/MM.'
