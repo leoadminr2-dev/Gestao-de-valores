@@ -50,8 +50,8 @@ test('changed status blocks entire stale batch',()=>{
  assert.match(api.guideAnswer(s,g,'BLOCO '+token+' TODOS P',2),/Nenhum lançamento/);assert.equal(Object.keys(s.done).length,0)
 });
 test('unique identity proposals can be affirmed with exact batch token',()=>{
- const s=state([row(1,'ANA DE SOUZA'),row(2,'JOAO DA SILVA')]);const {g}=guide(s,[task(1,'ANA SOUSA','identity','identity','P'),task(2,'JOAO SILVA','identity','identity','FO')]);api.guidePrompt(s,g);
- assert.equal(g.batch.mode,'identity');assert.match(api.guideAnswer(s,g,'CONFIRMAR BLOCO '+g.batch.token,2),/2 registro/);assert.equal(s.done['28-MANHA'].map[1],'P');assert.equal(s.done['28-MANHA'].map[2],'FO')
+ const s=state([row(1,'ANA DE SOUZA'),row(2,'JOAO DA SILVA')]);const {g}=guide(s,[task(1,'ANA SOUSA','identity','identity','FN'),task(2,'JOAO SILVA','identity','identity','FO')]);api.guidePrompt(s,g);
+ assert.equal(g.batch.mode,'identity');assert.match(api.guideAnswer(s,g,'CONFIRMAR BLOCO '+g.batch.token,2),/2 registro/);assert.equal(s.done['28-MANHA'].map[1],'FN');assert.equal(s.done['28-MANHA'].map[2],'FO')
 });
 test('ambiguous identity cannot enter batch',()=>{
  const s=state([row(1,'ANA SOUZA'),row(2,'ANA SILVA'),row(3,'JOAO SILVA')]);const a=task(1,'ANA','identity','identity','P');a.candidates=[1,2];const {g}=guide(s,[a,task(3,'JOAO SILVA','identity','identity','P')]);api.guidePrompt(s,g);assert.equal(g.batch,undefined)
@@ -85,4 +85,11 @@ test('automatic apply does not convert absent previous protected person into P a
  const p={day:28,scope:'MANHA',scopeTurns:['MANHA'],parity:'PAR',items:[],complete:true,notes:[]};
  const res=api.autoApply(s,p,'Gestão','actor','test-sender',1,true);
  assert.equal(res.counts.P,1);assert.equal(s.done['28-MANHA'].map[3],'P');assert.equal(s.done['28-MANHA'].map[1],undefined)
+});
+
+test('presença repetida em outro turno não cria uma segunda ficha nem pendência',()=>{
+ const s=state([row(1,'ANA SILVA','NOITE')]);s.rows[0].days[27]='P';const {g}=guide(s,[task(1,'ANA SILVA','identity','name','P')]);assert.equal(api.reconciledIdentity(s,g,g.tasks[0]),true);api.guidePrompt(s,g);assert.equal(g.tasks.length,0);assert.equal(s.rows[0].turn,'NOITE');assert.equal(Object.keys(s.done).length,0);
+});
+test('grafia única no efetivo nominal lança P sem formulário e sem duplicar',()=>{
+ const s=state([row(1,'MANOEL MESSIAS')]);const {g}=guide(s,[task(1,'MANUEL MESSIAS','identity','identity','P')]);api.guidePrompt(s,g);assert.equal(s.done['28-MANHA'].map[1],'P');assert.equal(g.tasks.length,0);
 });
