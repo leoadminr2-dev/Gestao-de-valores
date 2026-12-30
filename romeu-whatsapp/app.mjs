@@ -584,6 +584,25 @@ function suggestedNames(rows,name){
 const turnForDay=(r,day)=>r.previousTurns?.[day]||r.turn;
 function movedAutoEntry(r,v,day){return !!(v&&r.movedAuto?.[day]?.turn===v.turn&&v.map?.[r.id]==='FO'&&!v.nominal?.[r.id])}
 function removeAutoMember(v,id){delete v.map[id];if(v.nominal)delete v.nominal[id];v.summary=(v.summary?.split('\n')[0]||String(v.day)+' • '+v.turn)+'\nPresenças '+count(v.map,'P')+' • Faltas '+count(v.map,'FN')+' • Folgas '+count(v.map,'FO')}
+// A daily P/FO/FN is a single attendance record, regardless of where it was repeated.
+// Scope is still required before writing into a different roster; an already identical
+// occurrence elsewhere must not be counted twice or lead to a needless question.
+function reportIdentity(s,t){
+ const alias=clean(personName(t.name||'')),words=nameWords(alias),rows=(s.rows||[]).filter(r=>guideActive(r,t.day)&&r.parity!=='FORA');
+ if(!alias)return null;
+ const exact=rows.filter(r=>clean(r.name)===alias);
+ if(exact.length===1)return exact[0];if(exact.length>1)return null;
+ const scopes=[t.scope,...(t.scope==='DIA'?['MANHA','TARDE']:t.scope==='MANHA'||t.scope==='TARDE'?['DIA']:[])];
+ const saved=new Set(Object.entries(s.aliases||{}).filter(([k])=>scopes.some(turn=>k===turn+'|'+alias)).map(([,id])=>Number(id)));
+ if(saved.size===1){const row=rows.find(r=>r.id===[...saved][0]);if(row)return row;}if(saved.size>1||words.length<2)return null;
+ const direct=rows.filter(r=>words.every(w=>nameWords(r.name).includes(w)));
+ if(direct.length===1)return direct[0];if(direct.length>1)return null;
+ const fuzzy=suggestedNames(rows,alias);if(fuzzy.length!==1)return null;
+ const ref=s.referencePeople?.month===s.month?s.referencePeople.rows||[]:[],refMatch=suggestedNames(ref,alias);
+ if(refMatch.length>1)return null;
+ if(refMatch.length===1){const a=nameWords(refMatch[0].name),b=nameWords(fuzzy[0].name);if(!(a.every(w=>b.includes(w))||b.every(w=>a.includes(w)))&&!(refMatch[0].mat&&clean(refMatch[0].mat)===clean(fuzzy[0].mat)))return null;}
+ return fuzzy[0];
+}
 function autoMatch(s,rows,item,p){
  const words=nameWords(personName(item.name)),inScope=r=>p.scopeTurns.includes(turnForDay(r,p.day)),key=clean(item.name);
  const scopes=new Set([...p.scopeTurns,...(p.scopeTurns.some(x=>x!=='NOITE')?['DIA']:[])]);
@@ -617,6 +636,7 @@ function autoApply(s,p,by,who,from,now,owner=false){
  // All named absences take precedence over repeated coverage/meal relief.
  for(const item of [...p.items].filter(x=>!placeholderName(x.name)).sort((a,b)=>(a.code==='P')-(b.code==='P'))){
   let {match:r,candidates}=autoMatch(s,rows,item,p);
+  if(!r&&item.code==='P'){const known=reportIdentity(s,{name:item.name,day,scope:p.scope});if(known){const existing=status(known);if(existing.code==='P'&&!review[known.id]){(s.audit??=[]).push({month:s.month,key:day+'-'+p.scope,id:known.id,by,time:now,action:'Presença já registrada em outro efetivo'});continue}if(p.scopeTurns.includes(turnForDay(known,day)))r=known;}}
   if(owner&&item.code==='P'&&!r){
    const full=clean(personName(item.name));
    const same=rows.filter(x=>clean(x.name)===full);
@@ -810,7 +830,9 @@ function guideFill(s,g,group){
  return true;
 }
 function guideNext(s,g,t,r){
- const currentScale=clean(r.scale),sc=t.scale||currentScale,validScale=['12X36','5X2','6X1','6X2'].includes(sc);
+ const currentScale=clean(r.scale),ref=(s.referencePeople?.month===s.month?s.referencePeople.rows||[]:[]).filter(x=>clean(x.name)===clean(r.name)&&(!r.mat||!x.mat||clean(r.mat)===clean(x.mat)));
+ if(!currentScale&&!t.scale&&ref.length===1&&['12X36','5X2','6X1','6X2'].includes(ref[0].scale))t.scale=ref[0].scale;
+ const sc=t.scale||currentScale,validScale=['12X36','5X2','6X1','6X2'].includes(sc);
  if(!t.scale&&t.reportScale&&t.reportScale!==currentScale){t.stage='scaleConfirm';return}
  if(!validScale){t.stage='scaleChoice';return}
  if(sc==='12X36'){
@@ -850,6 +872,7 @@ function inReview(g,t){
 }
  function reconciledIdentity(s,g,t){
   if(t.kind!=='identity'||!t.name||!['name','identity','prepare'].includes(t.stage))return false;
+  if(t.code==='P'){const r=reportIdentity(s,t),v=r&&coverage9(s,t.day).list.find(x=>x.id===r.id);if(r&&v?.code==='P'&&!v.why&&(!t.id||t.id===r.id)&&(!t.candidates?.length||t.candidates.includes(r.id)))return true;}
   const group=guideGroup(g,t);if(!group)return false;
   const rows=s.rows.filter(r=>guideActive(r,t.day)&&group.turns.includes(turnForDay(r,t.day))&&r.parity!=='FORA');
   const alias=clean(t.name),words=nameWords(personName(t.name));
@@ -1007,6 +1030,10 @@ function guidePrompt(s,g){
   const t=g.tasks[0],group=guideGroup(g,t);
   if(!inReview(g,t)){guideIssueSync(s,g);return g.deferred.some(x=>inReview(g,x))? "Há itens adiados. Envie CONTINUAR GIG para retomar a fila.":"Sem outras perguntas para este informativo. Para conferir outros turnos, envie CONTINUAR GIG."}
   if(!group||s.closed?.[t.day]){g.tasks.shift();continue}
+  if(t.kind==='identity'&&t.code==='P'&&['name','identity','prepare'].includes(t.stage)){
+   const found=reportIdentity(s,t),v=found&&coverage9(s,t.day).list.find(x=>x.id===found.id),entry=found&&Object.values(s.done||{}).find(q=>q.day===t.day&&Object.hasOwn(q.map,found.id));
+   if(found&&group.turns.includes(turnForDay(found,t.day))&&(!t.id||t.id===found.id)&&(!t.candidates?.length||t.candidates.includes(found.id))&&(!v?.code||v.code==='P'||v.code==='FO'&&!entry?.nominal?.[found.id]&&!found.manual?.[t.day])){t.id=found.id;t.candidates=[found.id];if(guideFinishTask(s,g,t,'P'))continue;}
+  }
   guideStage(s,g,t);
   if(g.tasks[0]!==t)continue;
   if(t.stage==='addDetails'&&!t.addDraft)return guideAddOneTouch(s,g,t);
