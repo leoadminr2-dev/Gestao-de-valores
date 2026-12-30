@@ -595,6 +595,24 @@ function carryImportedRoster(rows,prior){
  }
  return aliases;
 }
+// A complete-name and unique-matrícula reconciliation is safe across files.
+// Older SRA snapshots enrich identity only; a fresh reference may fill missing
+// operational fields, never overwrite a declared scale/shift or any attendance.
+function reconcileReferenceRoster(rows,profiles,{schedule=false}={}){
+ const refs=profiles||[],n=new Map(),m=new Map(),rowCounts=new Map(),usedMats=new Map(),stats={mat:0,job:0,scale:0,turn:0};
+ for(const p of refs){const k=clean(p.name),mat=clean(p.mat);(n.get(k)||n.set(k,[]).get(k)).push(p);if(mat)(m.get(mat)||m.set(mat,[]).get(mat)).push(p);}
+ for(const r of rows){const k=clean(r.name),mat=clean(r.mat);rowCounts.set(k,(rowCounts.get(k)||0)+1);if(mat)(usedMats.get(mat)||usedMats.set(mat,[]).get(mat)).push(r.id);}
+ for(const r of rows){if(r.exitDay)continue;const k=clean(r.name),mat=clean(r.mat),c=n.get(k)||[];
+  if(rowCounts.get(k)!==1||c.length!==1)continue;const p=c[0],refMat=clean(p.mat);
+  if(!refMat||m.get(refMat)?.length!==1||mat&&mat!==refMat||(usedMats.get(refMat)||[]).some(id=>id!==r.id))continue;
+  if(!mat){r.mat=refMat;usedMats.set(refMat,[r.id]);stats.mat++;}
+  if(!clean(r.job)&&clean(p.job)){r.job=clean(p.job);stats.job++;}
+  if(!schedule||p.status!=='NORMAL')continue;
+  if(!['12X36','5X2','6X1','6X2'].includes(clean(r.scale))&&['12X36','5X2','6X1','6X2'].includes(clean(p.scale))){r.scale=clean(p.scale);r.parity=r.scale==='12X36'?'?':'';stats.scale++;}
+  if(r.missing&&['MANHA','TARDE','NOITE'].includes(p.turn)){r.turn=p.turn;r.missing=false;stats.turn++;}
+ }
+ return stats;
+}
 const phonetic=x=>x.replace(/PH/g,'F').replace(/([A-Z])\1+/g,'$1');
 function nearOne(a,b){
  if(a===b)return true;if(Math.min(a.length,b.length)<4||Math.abs(a.length-b.length)>1)return false;
@@ -1941,7 +1959,9 @@ function gigRuntime(pool,admin){
       mats.add(mat);return {name,mat,job,scale,turn,status,admitted,active:status==='NORMAL'}
      });
      s.referencePeople={month:s.month,source:'SRA importada pela Coordenação',statusDate:b.statusDate,rows};
-     (s.audit??=[]).push({month:s.month,key:'SRA',by:actor,time:Date.now(),action:'SRA atualizada',reason:rows.length+' registros operacionais'});
+     const reconciled=reconcileReferenceRoster(s.rows,rows,{schedule:true});
+     if(reconciled.turn||reconciled.scale)s.version=Date.now();
+     (s.audit??=[]).push({month:s.month,key:'SRA',by:actor,time:Date.now(),action:'SRA atualizada',reason:rows.length+' registros operacionais; '+reconciled.mat+' matrículas, '+reconciled.job+' funções, '+reconciled.scale+' escalas e '+reconciled.turn+' turnos completados por vínculo seguro, sem alterar frequência'});
     }
     if(['import','storeModel','getModel'].includes(b.op)){
      await c.query('CREATE TABLE IF NOT EXISTS romeu_gig_models (month text PRIMARY KEY, data text NOT NULL)')
@@ -1967,9 +1987,11 @@ function gigRuntime(pool,admin){
      }
      assert(b.month<=local().slice(0,7),'O mês futuro só pode ser ativado a partir do primeiro dia. O efetivo atual continua disponível.');
      const priorMonth=s.roll&&s.month===b.month?Object.keys(s.archives||{}).filter(m=>m<b.month).sort().at(-1):null;
-     const prior=priorMonth?s.archives[priorMonth]:{rows:s.rows,aliases:s.aliases};
+     const prior=priorMonth?s.archives[priorMonth]:{rows:s.rows,aliases:s.aliases,referencePeople:s.referencePeople};
      if(s.month&&s.month!==b.month)archive(s);s.aliases=carryImportedRoster(b.rows,prior);s.roll=false;s.model=!!b.model;
-     s.month=b.month;s.rows=b.rows;s.done={};s.pending={};s.autoReview={};s.guides={};s.version=Date.now()
+     const source=prior?.referencePeople||s.referencePeople, enriched=reconcileReferenceRoster(b.rows,source?.rows,{schedule:source?.month===b.month});
+     s.month=b.month;s.rows=b.rows;s.done={};s.pending={};s.autoReview={};s.guides={};s.version=Date.now();
+     (s.audit??=[]).push({month:s.month,key:'Importação',by:actor,time:Date.now(),action:'Importação e conciliação automática',reason:b.rows.length+' linhas; '+Object.keys(s.aliases).length+' vínculos preservados; '+enriched.mat+' matrículas e '+enriched.job+' funções completadas da referência SRA, sem transportar ocorrências antigas.'});
     }
     if(b.op==='add'){
      assert(s.month&&b.month===s.month&&typeof b.name==='string'&&b.name.trim().length>=3&&b.name.length<110&&b.job.trim()&&b.job.length<60&&b.scale.trim()&&b.scale.length<25&&turns.includes(b.turn)&&['','PAR','IMPAR'].includes(b.parity)&&(!clean(b.scale).includes('12X36')||b.parity),'Confira nome, função, escala, turno e plantão.')
