@@ -93,3 +93,36 @@ test('presença repetida em outro turno não cria uma segunda ficha nem pendênc
 test('grafia única no efetivo nominal lança P sem formulário e sem duplicar',()=>{
  const s=state([row(1,'MANOEL MESSIAS')]);const {g}=guide(s,[task(1,'MANUEL MESSIAS','identity','identity','P')]);api.guidePrompt(s,g);assert.equal(s.done['28-MANHA'].map[1],'P');assert.equal(g.tasks.length,0);
 });
+test('homônimos: função de encarregado do SRA diferencia a pessoa no posto',()=>{
+ const s=state([row(1,'FABIO SILVA SOUZA','NOITE'),row(2,'FABIO SILVA ALVES','NOITE')]);s.referencePeople={month:s.month,rows:[{name:s.rows[0].name,job:'ASG',active:true},{name:s.rows[1].name,job:'ENCARREGADO DE LIMPEZA',active:true}]};
+ const p={day:28,scope:'NOITE',scopeTurns:['NOITE'],parity:'PAR'};
+ assert.equal(api.autoMatch(s,s.rows,{name:'FABIO SILVA',code:'P',context:{role:'ENCARREGADO',post:'PUBLICA'}},p).match.id,2)
+});
+test('contexto aprendido não troca homônimos entre postos e plantões',()=>{
+ const s=state([row(1,'ANTONIO CARLOS SOUZA','NOITE'),row(2,'ANTONIO CARLOS ALVES','NOITE')]);
+ s.reportPositions={'NOITE|PAR|PATIO|PATIO|2|ANTONIO CARLOS':{id:2,fullName:s.rows[1].name,month:s.month,day:26,hours:'10:00–22:00'}};
+ const p={day:28,scope:'NOITE',scopeTurns:['NOITE'],parity:'PAR'};
+ assert.equal(api.autoMatch(s,s.rows,{name:'ANTONIO CARLOS',code:'P',context:{role:'PATIO',post:'PATIO',slot:'2'}},p).match.id,2);
+ assert.equal(api.autoMatch(s,s.rows,{name:'ANTONIO CARLOS',code:'P',context:{role:'PATIO',post:'PATIO',slot:'1'}},p).match,null);
+});
+test('varredura não espera a primeira dúvida para resolver grafia única',()=>{
+ const s=state([row(1,'JOSE LIMA'),row(2,'JOSE SILVA'),row(3,'MANOEL MESSIAS')]);const a=task(1,'JOSE','identity','identity','P');a.candidates=[1,2];const {g}=guide(s,[a,task(3,'MANUEL MESSIAS','identity','identity','P')]);api.guidePrompt(s,g);
+ assert.equal(s.done['28-MANHA'].map[3],'P');assert.equal(g.tasks.length,1);
+});
+test('reprocessamento nominal da gestão corrige FO inferida sem transferir a equipe',()=>{
+ const r=row(1,'MARIA LOURDES','TARDE'),s=state([r]);s.done['28-TARDE']={day:28,turn:'TARDE',map:{1:'FO'},nominal:{}};
+ const t=task(1,'MARIA LOURDES','identity','name','P');t.scope='NOITE';
+ const {g,group}=guide(s,[t],{scope:'NOITE',turns:['NOITE']});group.owner=true;api.guidePrompt(s,g);
+ assert.equal(s.done['28-TARDE'].map[1],'P');assert.equal(s.rows[0].turn,'TARDE');assert.equal(g.tasks.length,0)
+});
+test('parser preserva supervisor, liderança, códigos e posição no posto',()=>{
+ const e={Date,assert,console};vm.createContext(e);
+ const parser=s.slice(s.indexOf('const reportedHours='),s.indexOf('const nameWords='));
+ vm.runInContext(prefix.replace(/const personName=.*?;\n/,'').replace(/const placeholderName=.*?;\n/,'').replace(/const reportedHours=.*?;\n/,'')+
+ 'const local=()=>"2026-12-30";const roleAuthority=()=>null;const reportedSupervisor=()=>null;'+parser+'globalThis.parseReport=parseReport;',e);
+ const lines=['EFETIVO OPERACIONAL - PLANTÃO IMPAR','Data: 29/12/2026','TURNO NOITE','SUPERVISORA: Maria Silva','ENCARREGADOS:','Pública: Fabio Silva','RF ÀS 18HS','TPS2 MEZANINO','E2RM1/E2RF1','1. Ana Souza','2. Pedro Lima','Pátio','1. João Pereira','2. Antonio Carlos (10hs às 22hs)'];
+ const p=e.parseReport({month:'2026-12'},{lines},{turn:'NOITE'},true);
+ assert.equal(p.items.find(x=>x.name==='FABIO SILVA').context.role,'ENCARREGADO');
+ assert.equal(p.items.find(x=>x.name==='PEDRO LIMA').context.post,'E2RF1/E2RM1');assert.equal(p.items.find(x=>x.name==='PEDRO LIMA').context.slot,'2');
+ assert.equal(p.items.find(x=>x.name==='ANTONIO CARLOS').context.role,'PATIO');
+});
