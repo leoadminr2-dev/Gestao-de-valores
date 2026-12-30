@@ -2407,13 +2407,27 @@ export async function gigTeamReceipt(env,pool,status){
 const gigLivePhone='1390847710783957',gigLiveWaba='2206425310278451',gigLiveTemplate='premiacao_gig_2026',gigLiveTemplateId='2317549425484358';
 const gigLiveUntil=Date.parse('2026-12-30T02:00:00Z'),gigLiveLaunchUntil=Date.parse('2026-12-30T00:00:00Z');
 const gigLiveOwner='5521970338222';
+// Preserve the historical window for audit/tests. New dispatches require an explicit,
+// time-bounded authorization; no indefinite or implicit extension is possible.
+function gigLiveWindow(env){
+ const values=[env.GIG_AWARD_PROD_START,env.GIG_AWARD_PROD_LAUNCH_UNTIL,env.GIG_AWARD_PROD_REPLY_UNTIL];
+ if(values.every(v=>!v))return {start:Date.parse('2026-12-29T18:00:00Z'),launchUntil:gigLiveLaunchUntil,replyUntil:gigLiveUntil,billing:'2026-12-29-single-invite'};
+ if(values.some(v=>typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(v)))return null;
+ const [start,launchUntil,replyUntil]=values.map(v=>Date.parse(v));
+ if(![start,launchUntil,replyUntil].every(Number.isFinite)||start>=launchUntil||launchUntil>=replyUntil||launchUntil-start>24*60*60*1000||replyUntil-start>48*60*60*1000)return null;
+ return {start,launchUntil,replyUntil,billing:new Date(start).toISOString().slice(0,10)+'-single-invite'};
+}
+function gigLiveAccess(env){
+ return gigPilotService(env)&&gigPilotAuthorized(env)&&env.OUTBOUND_ENABLED==='true'&&!!(env.GIG_AWARD_PROD_TOKEN||env.META_ACCESS_TOKEN);
+}
 function gigLiveBase(env,now=Date.now()){
- return gigPilotService(env)&&gigPilotAuthorized(env)&&env.OUTBOUND_ENABLED==='true'&&!!(env.GIG_AWARD_PROD_TOKEN||env.META_ACCESS_TOKEN)&&now<gigLiveUntil&&now>=Date.parse('2026-12-29T18:00:00Z');
+ const w=gigLiveWindow(env);
+ return !!(w&&gigLiveAccess(env)&&now>=w.start&&now<w.replyUntil);
 }
 export function gigLiveConfig(env,now=Date.now()){
  if(!gigLiveBase(env,now))return null;
  const mode=env.GIG_AWARD_PROD_MODE;
- if(!['pilot','batch'].includes(mode)||env.GIG_AWARD_PROD_BILLING!=='2026-12-29-single-invite')return null;
+ if(!['pilot','batch'].includes(mode)||env.GIG_AWARD_PROD_BILLING!==gigLiveWindow(env)?.billing)return null;
  let rows;
  if(mode==='pilot')rows=[{phone:gigLiveOwner,matricula:'PILOT-OWNER',consent:true}];
  else{
@@ -2436,8 +2450,8 @@ async function gigLiveGraph(env,path,body,fetcher=fetch){
 }
 // Read-only proof of token access, exact commercial phone, template state, and app subscription.
 // Never logs credentials, recipient data or Graph response bodies.
-export async function gigLivePreflight(env,fetcher=fetch,now=Date.now()){
- if(!gigLiveBase(env,now))return {ok:false,reason:'disabled'};
+export async function gigLivePreflight(env,fetcher=fetch,now=Date.now(),diagnosticOnly=false){
+ if(!(diagnosticOnly?gigLiveAccess(env):gigLiveBase(env,now)))return {ok:false,reason:'disabled'};
  try{
   const [phone,tpl,sub]=await Promise.all([
    gigLiveGraph(env,gigLivePhone+'?fields=id,display_phone_number,verified_name',null,fetcher),
@@ -2455,7 +2469,7 @@ export async function gigLivePreflight(env,fetcher=fetch,now=Date.now()){
 /* One-time account-level subscription to the already configured Romeu callback.
  * The access token must belong to the exact app; never overwrite an existing callback or subscribe an unrelated account. */
 export async function gigLiveConnectSubscription(env,pool,fetcher=fetch,now=Date.now()){
- if(!pool||!gigLiveBase(env,now)||!env.META_APP_SECRET||now>=gigLiveLaunchUntil)return 'disabled';
+ if(!pool||!gigLiveBase(env,now)||!env.META_APP_SECRET||now>=(gigLiveWindow(env)?.launchUntil??0))return 'disabled';
  const appId='1156843383483359',setupKey='gig-waba-2206425310278451-romeu-subscribe-20261229';
  try{
   const list=await gigLiveGraph(env,gigLiveWaba+'/subscribed_apps?limit=20',null,fetcher);
@@ -2511,7 +2525,7 @@ async function gigLiveDispatch(env,pool,cfg,from,step,body,fetcher){
 const gigLiveInvite={type:'template',template:{name:gigLiveTemplate,language:{code:'pt_BR'},components:[{type:'button',sub_type:'quick_reply',index:'0',parameters:[{type:'payload',payload:'giglive20261229:start'}]},{type:'button',sub_type:'quick_reply',index:'1',parameters:[{type:'payload',payload:'giglive20261229:decline'}]}]}};
 export async function runGigLiveCampaign(env,pool,fetcher=fetch,now=Date.now()){
  const cfg=gigLiveConfig(env,now);
- if(!pool||!cfg||now>=gigLiveLaunchUntil)return [];
+ if(!pool||!cfg||now>=(gigLiveWindow(env)?.launchUntil??0))return [];
  const pre=await gigLivePreflight(env,fetcher,now);
  if(!pre.ok)return ['preflight_not_ready'];
  await gigLiveEnsure(pool);
@@ -2923,7 +2937,7 @@ if(process.argv[1]&&new URL(import.meta.url).pathname===process.argv[1]){
   void runGigQuestionnairePilot(env,store?.gigPool).catch(()=>console.warn('GIG questionnaire pilot unavailable; no retry'));
   void runGigButtonsPilot(env,store?.gigPool).catch(()=>console.warn('GIG button pilot unavailable; no retry'));
   void runGigTeamPreview(env,store?.gigPool).catch(()=>console.warn('GIG award preview unavailable; no retry'));
-  void gigLiveConnectSubscription(env,store?.gigPool).then(()=>gigLiveConfig(env)?runGigLiveCampaign(env,store?.gigPool):gigLivePreflight(env)).catch(()=>console.warn('GIG OFICIAL setup unavailable; no retry'));
+  void (gigLiveConfig(env)?gigLiveConnectSubscription(env,store?.gigPool).then(()=>runGigLiveCampaign(env,store?.gigPool)):gigLivePreflight(env,fetch,Date.now(),true)).catch(()=>console.warn('GIG OFICIAL setup unavailable; no retry'));
   void gigFreqOfficialPreflight(env);
   // Fixed public probe only; never sends a WhatsApp message or uses private context.
   void publicLookup({kind:'news',topic:''}).then(rows=>console.info('ROMEU PUBLIC NEWS PROBE '+(rows.length?'OK '+rows.length:'EMPTY'))).catch(()=>console.warn('ROMEU PUBLIC NEWS PROBE UNAVAILABLE'));
