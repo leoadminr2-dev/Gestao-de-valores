@@ -504,10 +504,10 @@ const occurrenceCode=x=>/^FALTA/.test(x)?'FN':/^FOLGA/.test(x)?'FO':/^ATEST/.tes
 function parseReport(s,b,role,owner){
  const text=b.lines.join('\n'), t=clean(text),dates=[...t.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g)];
  assert(dates.length&&new Set(dates.map(x=>[+x[1],+x[2],+x[3]].join('/'))).size===1,'Confira a data do informativo.');
- const [,d,m,y]=dates[0],day=+d,dt=new Date(Date.UTC(+y,+m-1,day)),parity=day%2?'IMPAR':'PAR';
+ const [,d,m,y]=dates[0],day=+d,dt=new Date(Date.UTC(+y,+m-1,day));
  assert(s.month===y+'-'+m.padStart(2,'0')&&+m>=1&&+m<=12&&day>0&&dt.getUTCDate()===day&&s.month+'-'+String(day).padStart(2,'0')<=local().slice(0,10),'Confira a data e o mês aberto.');
  assert(!s.closed?.[day],'Dia fechado. Consulte a gestão.');
- const p=t.match(/PLANTAO\s+(IMPAR|PAR)\b/);assert(!p||p[1]===parity,'Confira o plantão informado.');
+ const p=t.match(/PLANTAO\s+(IMPAR|PAR)\b/),parity=p?.[1]||dayParity(s,day);assert(!s.plantaoCalendar?.[day]||!p||s.plantaoCalendar[day]===p[1],'Plantão divergente do informativo já recebido.');assert(parity,'Informe PAR ou ÍMPAR conforme o efetivo desta virada de mês.');
  const supervisorLines=b.lines.map(clean).filter(l=>/^\W*(?:SUPERVISOR(?:A)?|SUPERVISAO)\s*:/.test(l));
  const header=t.match(/TURNO\s+(MANHA|TARDE|NOITE|MADRUGADA|DIURNO|NOTURNO)/)?.[1],normalized=header==='MADRUGADA'||header==='NOTURNO'?'NOITE':header==='DIURNO'?'DIA':header;
  const scope=reportedSupervisor(b.sender)||roleAuthority(role)||supervisorLines.map(reportedSupervisor).find(Boolean)||normalized||role.turn||b.confirmedShift;
@@ -563,6 +563,13 @@ function parseReport(s,b,role,owner){
  return {day,scope,scopeTurns,parity,items:distinct,complete,hasSummary:Object.keys(totals).length>0,notes};
 }
 const nameWords=v=>clean(v).replace(/[^A-Z ]/g,' ').split(/\s+/).filter(x=>x&&!['DA','DE','DO','DAS','DOS','E'].includes(x)).map(x=>x==='JR'?'JUNIOR':x);
+function dayParity(s,day){
+ const verified=s.plantaoCalendar?.[day];if(['PAR','IMPAR'].includes(verified))return verified;
+ // At a month boundary after an odd-length month the label must come from
+ // the actual report/new roster rather than assuming two consecutive odd days.
+ if(s.month&&day===1){const [y,m]=s.month.split('-').map(Number);if(new Date(Date.UTC(y,m-1,0)).getUTCDate()%2===1&&s.month!=='2026-12')return '';}
+ return day%2?'IMPAR':'PAR';
+}
 const phonetic=x=>x.replace(/PH/g,'F').replace(/([A-Z])\1+/g,'$1');
 function nearOne(a,b){
  if(a===b)return true;if(Math.min(a.length,b.length)<4||Math.abs(a.length-b.length)>1)return false;
@@ -601,7 +608,7 @@ function exactReference(s,name){
 }
 function rowForReference(rows,profile){return rows.filter(r=>clean(r.name)===clean(profile.name)||r.mat&&profile.mat&&clean(r.mat)===clean(profile.mat))}
 function contextualIdentity(s,t,rows){
- const name=clean(personName(t.name||'')),words=nameWords(name),c=t.context||t.reportContext||{},parity=t.day%2?'IMPAR':'PAR';
+ const name=clean(personName(t.name||'')),words=nameWords(name),c=t.context||t.reportContext||{},parity=dayParity(s,t.day);
  const same=r=>words.length>=2&&words.every(w=>nameWords(r.name).includes(w));
  const eligible=rows.filter(same),ref=s.referencePeople?.month===s.month?s.referencePeople.rows||[]:[];
  const profile=r=>ref.find(x=>clean(x.name)===clean(r.name)||r.mat&&x.mat&&clean(x.mat)===clean(r.mat));
@@ -625,7 +632,7 @@ function contextualIdentity(s,t,rows){
 }
 function learnReportPosition(s,t,r){
  const c=t.context||t.reportContext||{};if(!c.post||!r||!t.scope)return;
- const k=[t.scope,t.day%2?'IMPAR':'PAR',c.role||'',c.post,c.slot||'',clean(personName(t.name||''))].join('|');
+ const k=[t.scope,dayParity(s,t.day),c.role||'',c.post,c.slot||'',clean(personName(t.name||''))].join('|');
  s.reportPositions??={};const old=s.reportPositions[k];
  if(old&&old.id!==r.id&&old.month===s.month){delete s.reportPositions[k];return;}
  s.reportPositions[k]={id:r.id,fullName:clean(r.name),month:s.month,day:t.day,hours:t.reportHours||t.hours||''};
@@ -672,7 +679,8 @@ function autoMatch(s,rows,item,p){
  return {match:found.length===1&&inScope(found[0])?found[0]:null,candidates:found.filter(inScope)};
 }
 function autoApply(s,p,by,who,from,now,owner=false){
- const day=p.day,active=s.rows.filter(r=>(!r.exitDay||day<r.exitDay)&&(!r.start||day>=r.start)),rows=active.filter(r=>r.parity!=='FORA'),allDay=Object.values(s.done).filter(v=>v.day===day);
+ const day=p.day;s.plantaoCalendar??={};if(['PAR','IMPAR'].includes(p.parity))s.plantaoCalendar[day]=p.parity;
+ const active=s.rows.filter(r=>(!r.exitDay||day<r.exitDay)&&(!r.start||day>=r.start)),rows=active.filter(r=>r.parity!=='FORA'),allDay=Object.values(s.done).filter(v=>v.day===day);
  const planned=new Map(),details=new Map(),blocked=new Set(),notes=[...p.notes],manualCodes=new Set(['P','FN','FO']),explicit=new Set(),follow=[];let needsComplete=false;
  s.autoReview??={};const review=s.autoReview[day]??={};
  const relevant=r=>p.scopeTurns.includes(turnForDay(r,day))||planned.get(r.id)==='P';
@@ -880,8 +888,8 @@ function guideFill(s,g,group){
  if(openIdentity)return false;
  for(const v of coverage9(s,group.day).list){
   const r=s.rows.find(x=>x.id===v.id);
-  if(!treatmentRow(group,r,group.day,v.turn)||!group.turns.includes(v.turn)||!guideActive(r,group.day)||!guideScheduled(r)||r.parity==='FORA'||r.missing||s.autoReview?.[group.day]?.[r.id]||v.code||guidePriorProtected(s,r,group.day))continue;
-  const code=clean(r.scale)==='12X36'&&r.parity!==(group.day%2?'IMPAR':'PAR')?'FO':'P';
+  if(!treatmentRow(group,r,group.day,v.turn)||!group.turns.includes(v.turn)||clean(r.scale)==='12X36'&&!dayParity(s,group.day)||!guideActive(r,group.day)||!guideScheduled(r)||r.parity==='FORA'||r.missing||s.autoReview?.[group.day]?.[r.id]||v.code||guidePriorProtected(s,r,group.day))continue;
+  const code=clean(r.scale)==='12X36'&&r.parity!==dayParity(s,group.day)?'FO':'P';
   guideForRow(s,g,{day:group.day,scope:group.scope,kind:'person'},r,code,v);
  }
  return true;
@@ -894,7 +902,7 @@ function guideNext(s,g,t,r){
  if(!validScale){t.stage='scaleChoice';return}
  if(sc==='12X36'){
   if(!t.parity&&!['PAR','IMPAR'].includes(r.parity)){t.stage='parityChoice';return}
-  if(!t.parity&&t.code==='P'&&r.parity!==(t.day%2?'IMPAR':'PAR')){t.stage='parityConfirm';return}
+  if(!t.parity&&t.code==='P'&&r.parity!==dayParity(s,t.day)){t.stage='parityConfirm';return}
  }
  if(r.missing){t.stage='turnChoice';return}
  const priorHours=r.daySchedule?.[t.day]?.hours||r.hours||'';
@@ -909,7 +917,7 @@ function guideNext(s,g,t,r){
   const group=guideGroup(g,t),v=coverage9(s,t.day).list.find(x=>x.id===r.id);
   const pendingAbsence=[...g.tasks,...g.deferred].some(x=>x!==t&&x.day===t.day&&x.scope===t.scope&&x.kind==='identity'&&x.code!=='P');
   if(group?.complete&&group.turns.includes(turnForDay(r,t.day))&&!pendingAbsence&&!v?.code&&!s.autoReview?.[t.day]?.[r.id]&&guideScheduled(r)&&r.parity!=='FORA'&&!guidePriorProtected(s,r,t.day)){
-   const code=clean(r.scale)==='12X36'&&r.parity!==(t.day%2?'IMPAR':'PAR')?'FO':'P';
+   const code=clean(r.scale)==='12X36'&&r.parity!==dayParity(s,t.day)?'FO':'P';
    if(guideFinishTask(s,g,t,code))t.stage='done';
   }else t.stage='status';
  }
@@ -966,7 +974,7 @@ function inReview(g,t){
    if(t.reportScale&&t.reportScale!==clean(row.scale))return null;
    const hours=row.daySchedule?.[t.day]?.hours||row.hours||'';
    if(t.reportHours&&((hours&&reportedHours(hours)!==t.reportHours)||guideHourShiftConflict(t.reportHours,turnForDay(row,t.day))))return null;
-   if(t.code==='P'&&clean(row.scale)==='12X36'&&row.parity!==(t.day%2?'IMPAR':'PAR'))return null;
+   if(t.code==='P'&&clean(row.scale)==='12X36'&&row.parity!==dayParity(s,t.day))return null;
    if(row.manual?.[t.day]&&v.code!==t.code||v.code&&!['P','FN','FO'].includes(v.code)&&v.code!==t.code)return null;
    if(g.tasks.some(q=>q!==t&&q.day===t.day&&q.scope===t.scope&&q.kind==='identity'&&(q.id===row.id||q.candidates?.includes(row.id))))return null;
   }else{
@@ -1134,10 +1142,10 @@ function knownPersonSituation(s,g,t){
   const worked=[],off=[];for(let d=Math.max(1,t.day-12);d<t.day;d++){const c=codeAt(d);if(['P','FN','FJ','SUS'].includes(c))worked.push(d%2);if(c==='FO')off.push(d%2)}
   if(worked.length>=3&&off.length>=3&&new Set(worked).size===1&&new Set(off).size===1&&worked[0]!==off[0])parity=worked[0]?'IMPAR':'PAR';
  }
- if(!['5X2','6X1','6X2'].includes(sc)&&!(sc==='12X36'&&['PAR','IMPAR'].includes(parity)))return false;
+ if(!['5X2','6X1','6X2'].includes(sc)&&!(sc==='12X36'&&['PAR','IMPAR'].includes(parity)&&dayParity(s,t.day)))return false;
  if(sc===r.scale&&parity===r.parity)return false;
  if(sc!==r.scale||parity!==r.parity){guideRecordSchedule(s,g,{...t,scale:sc,parity},r);(s.audit??=[]).push({month:s.month,key:t.day+'-'+r.turn,id:r.id,by:g.by,time:Date.now(),action:'Escala/plantão confirmado por SRA e histórico'});}
- return guideForRow(s,g,t,r,sc==='12X36'&&parity!==(t.day%2?'IMPAR':'PAR')?'FO':'P');
+ return guideForRow(s,g,t,r,sc==='12X36'&&parity!==dayParity(s,t.day)?'FO':'P');
 }
 function guidePrompt(s,g){
  const initial=g.tasks.length+g.deferred.length;
@@ -1257,7 +1265,7 @@ function guideAddKnown(s,g,t){
   oldEntries=Object.values(s.done||{}).filter(v=>v.day>=t.day&&Object.hasOwn(v.map,row.id)&&v.turn!==target);
   // Only an inferred P/FO on the reported day may yield to the explicit occurrence.
   // Later inferred FO is preserved only when the unchanged 12×36 plantão proves it.
-  if(oldEntries.some(v=>v.nominal?.[row.id]||v.day===t.day&&!['P','FO'].includes(v.map[row.id])||v.day>t.day&&(v.map[row.id]!=='FO'||clean(row.scale)!=='12X36'||!['PAR','IMPAR'].includes(row.parity)||row.parity===(v.day%2?'IMPAR':'PAR'))))return deny('Há apontamento nominal ou posterior incompatível no outro turno; gestão deve conferir.');
+  if(oldEntries.some(v=>v.nominal?.[row.id]||v.day===t.day&&!['P','FO'].includes(v.map[row.id])||v.day>t.day&&(v.map[row.id]!=='FO'||clean(row.scale)!=='12X36'||!['PAR','IMPAR'].includes(row.parity)||row.parity===dayParity(s,v.day))))return deny('Há apontamento nominal ou posterior incompatível no outro turno; gestão deve conferir.');
   const plan=String(row.days?.[t.day-1]||'').toUpperCase();if(plan&&!['P','FO',t.code].includes(plan))return deny('Apontamento protegido na planilha.');
  }
  const backup={row:structuredClone(row),done:oldEntries.map(v=>[v,structuredClone(v)]),tId:t.id,tCandidates:t.candidates};
@@ -1472,7 +1480,7 @@ function plan(s,txt,role,review=null){
  let wd=['DOMINGO','SEGUNDA','TERCA','QUARTA','QUINTA','SEXTA','SABADO'][dt.getUTCDay()]
  let w=t.match(/\b(DOMINGO|SEGUNDA|TERCA|QUARTA|QUINTA|SEXTA|SABADO)\b/)
  assert(!w||w[1]===wd,'Dia da semana divergente. Confira a data e reenvie.')
- let parity=day%2?'IMPAR':'PAR',p=t.match(/PLANTAO\s+(IMPAR|PAR)\b/)
+ let p=t.match(/PLANTAO\s+(IMPAR|PAR)\b/),parity=p?.[1]||dayParity(s,day)
  assert(!p||p[1]===parity,'Confira o plantão par ou ímpar.')
  assert(!s.closed?.[day],'Dia fechado. Consulte a gestão.');assert(!s.done[key],'Este turno já foi registrado. Para retificar, procure a gestão.')
  let totals={},items=[],cat=''
@@ -1544,15 +1552,18 @@ function coverage9(s,day){
  for(const r of s.rows||[]){
  if(r.exitDay&&day>=r.exitDay)continue
  const id=String(r.id),entry=map.get(id),turn=(entry&&!r.movedAuto?.[day]?entry.turn:null)||(r.missing&&r.parity==='?'?'SEM TURNO':turnForDay(r,day)),prior=String(r.days[day-1]||'').trim().toUpperCase(),manual=r.manual?.[day]
- let code=manual?.code||entry?.code||prior,why=''
+ let code=manual?.code||entry?.code||prior,why='',derived=false;
  if(r.start>day&&!code)code='NI'
+ const parity=dayParity(s,day);
+ if(!code&&!s.autoReview?.[day]?.[id]&&!r.missing&&(!s.month||s.month!=='2026-12'||day>=16)&&parity&&clean(r.scale)==='12X36'&&['PAR','IMPAR'].includes(r.parity)&&r.parity!==parity&&!guidePriorProtected(s,r,day)){code='FO';derived=true;}
+
  if(clash.has(id))why='Dois turnos confirmados'
  else if(s.autoReview?.[day]?.[id]&&!manual)why=s.autoReview[day][id]
- else if(!valid.has(code))why=code?'Código a revisar':r.parity==='FORA'?'Fora do apontamento automático':r.parity==='?'?'Escala indefinida':r.parity&&r.parity!==(day%2?'IMPAR':'PAR')?'Outro plantão':'Sem apontamento'
+ else if(!valid.has(code))why=code?'Código a revisar':r.parity==='FORA'?'Fora do apontamento automático':r.parity==='?'?'Escala indefinida':r.parity&&r.parity!==dayParity(s,day)?'Outro plantão':'Sem apontamento'
  const g=groups[turn]??={total:0,ok:0,left:0}
  g.total++
  if(why)g.left++;else{g.ok++;totals[code]=(totals[code]||0)+1}
- list.push({id:r.id,name:r.name,turn,code,why,source:manual?'Gestão':entry?'Romeu':prior?'Planilha':code==='NI'?'Antes da entrada':''})
+ list.push({id:r.id,name:r.name,turn,code,why,source:manual?'Gestão':entry?'Romeu':prior?'Planilha':derived?'Escala 12×36':code==='NI'?'Antes da entrada':'',derived})
  }
  const total=list.length,left=list.filter(x=>x.why).length,ok=total-left
  return {total,ok,left,pct:total?(100*ok/total).toFixed(1).replace('.',',')+'%':'—',groups,totals,list}
@@ -1606,8 +1617,8 @@ function daily(s,day){
  return ['Galeão • Prévia '+day+'/'+s.month.slice(5),'Tratativas '+ok+'/'+total+' • '+pct,'Pendentes '+left+' • Aguardando efetivo '+waiting,...Object.entries(groups).map(([t,g])=>t+' '+g.ok+'/'+g.total+' • pendentes '+g.left+(g.waiting?' • aguardando '+g.waiting:'')),Object.entries(totals).map(([c,n])=>(labels[c]||c)+' '+n).join(' • '),(s.closed?.[day]?'Dia fechado • ':'Em aberto • ')+'Turnos confirmados '+turns.filter(t=>s.done[day+'-'+t]).length+'/3'].join('\n')
 }
 function archive(s){
- s.archives[s.month]={rows:s.rows,done:s.done,model:s.model,closed:s.closed||{},autoReview:s.autoReview||{},guides:s.guides||{},aliases:s.aliases||{},issues:Object.fromEntries(Object.entries(s.issues||{}).filter(([,x])=>x.month===s.month)),version:s.version,referencePeople:s.referencePeople?.month===s.month?s.referencePeople:undefined};s.closed={}
- s.done={};s.pending={};s.autoReview={};s.guides={};s.model=null;s.version=Date.now()
+ s.archives[s.month]={rows:s.rows,done:s.done,model:s.model,closed:s.closed||{},autoReview:s.autoReview||{},guides:s.guides||{},aliases:s.aliases||{},issues:Object.fromEntries(Object.entries(s.issues||{}).filter(([,x])=>x.month===s.month)),version:s.version,plantaoCalendar:s.plantaoCalendar||{},referencePeople:s.referencePeople?.month===s.month?s.referencePeople:undefined};s.closed={}
+ s.done={};s.pending={};s.autoReview={};s.guides={};s.plantaoCalendar={};s.model=null;s.version=Date.now()
 }
 function revise(s,p,by){
  let v=s.done[p.key];assert(!s.closed?.[v?.day]&&!s.rows.find(r=>r.id===p.id)?.manual?.[v?.day],'Revise a correção pelo mapa de frequência.')
@@ -2030,7 +2041,7 @@ function gigRuntime(pool,admin){
          assert(reset||next!==old,'Há pessoas que já têm o código selecionado.')
          assert(b.ids.length===1||!old,'Em lote, selecione apenas campos em branco.')
          assert(!old||reason.length>=3,'Informe o motivo da correção.')
-         assert(b.ids.length===1||((!r.missing||r.parity!=='?')&&r.parity!=='?'&&r.parity!=='FORA'&&(!r.parity||r.parity===(day%2?'IMPAR':'PAR'))),'Confira individualmente quem estiver fora da escala.')
+         assert(b.ids.length===1||((!r.missing||r.parity!=='?')&&r.parity!=='?'&&r.parity!=='FORA'&&(!r.parity||r.parity===dayParity(s,day))),'Confira individualmente quem estiver fora da escala.')
          preview.push({id,name:r.name,turn:v.turn,old,next,source:v.source})
         }
         let digest=hash(JSON.stringify([s.month,day,b.revision,b.code,reason,preview]))
@@ -2061,7 +2072,7 @@ function gigRuntime(pool,admin){
     let view=Object.hasOwn(s.archives,b.view)?s.archives[b.view]:s
     const selected=view===s?s.month:b.view
     const revisions=selected&&view===s?Object.fromEntries(Array.from({length:31},(_,i)=>[i+1,revision9(s,i+1)])):{}
-    return {session,guideCases:view===s?panelGuideCases(s,rec?.who||null,role):panelGuideCases({...view,month:selected,people:s.people},rec?.who||null,role),referenceStatus:view===s&&s.referencePeople?.month===s.month?{date:s.referencePeople.statusDate||'',count:s.referencePeople.rows?.length||0}:null,profile:{name:actor,role,permissions:allowed,treatmentWindow:role==='COORDENACAO'?'GERAL':s.people[rec?.who]?.turn||''},revisions,closed:view.closed||{},autoReview:view.autoReview||{},aliases:view===s?s.aliases:view.aliases||{},issues:view===s?s.issues:view.issues||s.issues,restrict:s.restrict,roll:s.roll,model:!!view.model,audit:(s.audit||[]).filter(x=>x.action&&x.month===selected),month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,panelPeople:role==='COORDENACAO'?s.panelPeople:{},done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
+    return {session,guideCases:view===s?panelGuideCases(s,rec?.who||null,role):panelGuideCases({...view,month:selected,people:s.people},rec?.who||null,role),referenceStatus:view===s&&s.referencePeople?.month===s.month?{date:s.referencePeople.statusDate||'',count:s.referencePeople.rows?.length||0}:null,profile:{name:actor,role,permissions:allowed,treatmentWindow:role==='COORDENACAO'?'GERAL':s.people[rec?.who]?.turn||''},revisions,closed:view.closed||{},autoReview:view.autoReview||{},aliases:view===s?s.aliases:view.aliases||{},issues:view===s?s.issues:view.issues||s.issues,restrict:s.restrict,roll:s.roll,model:!!view.model,audit:(s.audit||[]).filter(x=>x.action&&x.month===selected),plantaoCalendar:view.plantaoCalendar||{},month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,panelPeople:role==='COORDENACAO'?s.panelPeople:{},done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
    }))
   }catch(e){return respond({error:e.message.startsWith('GIG ')?e.message.slice(4):'Operação indisponível. Tente novamente.'},400)}
  }
