@@ -1354,12 +1354,17 @@ function gigRuntime(pool,admin){
    await c.query('COMMIT');return result
   }catch(e){await c.query('ROLLBACK');throw e}finally{c.release()}
  }
- async function message(from,id,text,stamp,formId=null){
+ async function message(from,id,text,stamp,formId=null,channel='legacy'){
   let t=clean(text),who=hash(from),mid=hash(id),now=Date.now()
   return tx(s=>{
    let owner=admin(from),role=owner?{name:'Gestão'}:s.people[who]
    let known=!!role;if(!role)role={name:'WhatsApp • '+from.slice(-4)}
-   if(s.seen[mid])return s.seen[mid].sent?'':s.seen[mid].reply
+    if(channel==='official'&&(!known||userRole(s,who)==='VISITANTE')&&!(t==='PAINEL GIG'&&panelAllowed(s,who)&&userRole(s,who)!=='VISITANTE'))return null;
+   if(s.seen[mid])return s.seen[mid].sent?'':s.seen[mid].reply;
+    if((known||panelAllowed(s,who))&&Number.isFinite(stamp)&&stamp*1000<=now+60000&&stamp*1000>now-23*3600000){
+      s.freqChannels??={};
+      if(!s.freqChannels[who]||stamp>=s.freqChannels[who].stamp)s.freqChannels[who]={channel,stamp};
+    }
    if(!owner&&Object.keys(s.seen).length>3000)return null;let reply='',pending=s.pending[who]
    const shift=shiftAnswer(text),waiting=s.shiftRequests[who]
    const current=s.guides?.[who],task=current?.tasks?.[0]
@@ -1675,27 +1680,29 @@ function gigRuntime(pool,admin){
       const p=guideReminder(s,id,g,admin,Date.now(),hour);
       if(!p)continue;
       g.reminder={at:p.at,count:p.count,status:'reserved'};
-      out.push({...p,guided:true});
+      out.push({...p,guided:true,route:s.freqChannels?.[id]||null});
      }
      if(hour<10)return out.length?out:null
      for(let [id,p] of Object.entries(s.notify)){
       if(Date.now()-p.last>23*3600000||(!p.owner&&!s.people[id])||(p.owner&&!admin(p.from)))continue
       const scope=operationalScope(s.people[id]),deadline=p.owner?22:scope==='DIA'?10:22,ts=physicalTurns(scope);
       if(out.some(q=>q.id===id)||hour<deadline||p.date===day||(!p.owner&&(!scope||!shiftOnDuty(scope,hour)||s.closed?.[+day.slice(-2)]||ts.every(turn=>s.done[+day.slice(-2)+'-'+turn]))))continue
-      p.date=day;out.push({id,from:p.from,body:p.owner?daily(s,+day.slice(-2)):'Galeão • Informativo '+shiftLabel(scope)+' pendente ou incompleto. Encaminhe o efetivo do período.'})
+      p.date=day;out.push({id,from:p.from,route:s.freqChannels?.[id]||null,body:p.owner?daily(s,+day.slice(-2)):'Galeão • Informativo '+shiftLabel(scope)+' pendente ou incompleto. Encaminhe o efetivo do período.'})
      }
      return out.length?out:null
     })
     for(const p of queue||[]){
-     if(!p.guided){try{await send(p.from,p.body)}catch{await tx(s=>{if(s.notify[p.id])delete s.notify[p.id].date;return true})}continue}
+     if(!p.guided){try{await send(p.from,p.body,p.route)}catch{await tx(s=>{if(s.notify[p.id])delete s.notify[p.id].date;return true})}continue}
      let status='failed';
      try{
       const stillOpen=await tx(s=>{
        const g=s.guides?.[p.id];if(!g||g.reminder?.at!==p.at)return null;
-       return guideReminder(s,p.id,{...g,reminder:null},admin,Date.now(),+local().slice(11,13))||null;
+       const current=s.freqChannels?.[p.id]||null;
+        if(JSON.stringify(current)!==JSON.stringify(p.route))return null;
+        return guideReminder(s,p.id,{...g,reminder:null},admin,Date.now(),+local().slice(11,13))||null;
       });
       if(!stillOpen)status='cancelled';
-      else {const result=await send(p.from,{interactive:{type:'button',body:{text:stillOpen.body},action:{buttons:[{type:'reply',reply:{id:'gigfreq:resume',title:'Resolver pendências'}}]}}});status=result?.skipped?'skipped':result?.providerId?'accepted':'uncertain';p.providerId=result?.providerId||null;}
+      else {const result=await send(p.from,{interactive:{type:'button',body:{text:stillOpen.body},action:{buttons:[{type:'reply',reply:{id:'gigfreq:resume',title:'Resolver pendências'}}]}}},p.route);status=result?.skipped?'skipped':result?.providerId?'accepted':'uncertain';p.providerId=result?.providerId||null;}
      }catch(e){const reason=String(e?.message||'').match(/Meta rejected reply: HTTP \d+(?: \/ code \d+)?/);console.warn('GIG pending reminder unavailable'+(reason?' '+reason[0]:''))}
      await tx(s=>{const g=s.guides?.[p.id];if(g?.reminder?.at!==p.at)return null;g.reminder.status=status;g.reminder.providerId=p.providerId||null;g.reminder.finishedAt=Date.now();return true});
     }
@@ -2215,11 +2222,96 @@ async function gigWebHandler(request,pool){
  }catch{console.warn('GIG WEB registration unavailable');return json(503,{message:'Não foi possível registrar agora. Tente novamente.'});}
 }
 
+
+// GIG frequency: separate official sender and a controlled, owner-only delivery pilot.
+// A new user message opens the conversation on this number; never transfer the test sender's 24h window.
+const gigFreqPilotOwner=gigLiveOwner;
+const gigFreqOfficialMode=env=>env.OUTBOUND_ENABLED==='true'&&!!(env.GIG_AWARD_PROD_TOKEN||env.META_ACCESS_TOKEN)&&['pilot','live'].includes(env.GIG_FREQ_OFFICIAL_MODE)?env.GIG_FREQ_OFFICIAL_MODE:'off';
+const gigFreqOfficialEnv=env=>({...env,META_PHONE_NUMBER_ID:gigLivePhone,META_ACCESS_TOKEN:gigLiveToken(env)});
+const gigFreqPilotCmd='TESTE FREQUENCIA GIG',gigFreqPilotButton='gigfreqtest:confirm';
+const gigFreqFresh=(stamp,now=Date.now())=>Number.isSafeInteger(Number(stamp))&&Number(stamp)*1000<=now+60000&&Number(stamp)*1000>now-23*3600000;
+async function gigFreqOfficialPreflight(env){
+ if(gigFreqOfficialMode(env)==='off')return;
+ try{
+   const [phone,sub]=await Promise.all([
+     gigLiveGraph(env,gigLivePhone+'?fields=id,display_phone_number,verified_name'),
+     gigLiveGraph(env,gigLiveWaba+'/subscribed_apps?limit=20')
+   ]);
+   const phoneOk=phone.ok&&String(phone.data.id)===gigLivePhone&&String(phone.data.display_phone_number||'').replace(/\D/g,'')==='15557784116';
+   const subOk=sub.ok&&Array.isArray(sub.data.data)&&sub.data.data.some(x=>String(x.whatsapp_business_api_data?.id||x.id||'')==='1156843383483359'&&(!x.override_callback_uri||x.override_callback_uri==='https://romeu-whatsapp.onrender.com/webhook'));
+   console.info('GIG FREQUENCY OFFICIAL PREFLIGHT '+JSON.stringify({phone:phoneOk?'verified':phone.reason||'not_verified',subscription:subOk?'verified':sub.reason||'not_verified',mode:gigFreqOfficialMode(env)}));
+ }catch{console.warn('GIG FREQUENCY OFFICIAL PREFLIGHT unavailable');}
+}
+async function gigFreqPilotEnsure(pool){
+ await pool.query("CREATE TABLE IF NOT EXISTS romeu_gig_freq_pilot (inbound_hash text PRIMARY KEY, step text NOT NULL CHECK(step IN ('start','confirm')), provider_id text UNIQUE, status text NOT NULL, received_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
+}
+async function gigFreqPilotReply(env,pool,send,from,msg,now=Date.now()){
+ if(gigFreqOfficialMode(env)!=='pilot'||from!==gigFreqPilotOwner||!msg.id||!gigFreqFresh(msg.timestamp,now))return false;
+ const start=msg.type==='text'&&packageNorm(msg.text?.body||'').trim().toUpperCase()===gigFreqPilotCmd;
+ const confirm=msg.type==='interactive'&&msg.interactive?.button_reply?.id===gigFreqPilotButton;
+ if(!start&&!confirm)return false;
+ await gigFreqPilotEnsure(pool);
+ if(confirm){
+  if(!msg.context?.id)return false;
+  const linked=await pool.query("SELECT 1 FROM romeu_gig_freq_pilot WHERE provider_id=$1 AND step='start' AND status IN ('accepted','delivered','read') AND received_at>now()-interval '23 hours'",[String(msg.context.id)]);
+  if(!linked.rowCount)return false;
+ }
+ const step=start?'start':'confirm',key=gigLiveHash(String(msg.id));
+ const claim=await pool.query("INSERT INTO romeu_gig_freq_pilot(inbound_hash,step,status) VALUES($1,$2,'reserved') ON CONFLICT DO NOTHING RETURNING inbound_hash",[key,step]);
+ if(!claim.rowCount)return true;
+ const body=start?{interactive:{type:'button',body:{text:'📋 ASSISTENTE ADMINISTRATIVO – GIG\nTeste exclusivo do número comercial. Nenhum apontamento será alterado.\nToque abaixo para confirmar o recebimento do formulário.'},action:{buttons:[{type:'reply',reply:{id:gigFreqPilotButton,title:'Confirmar teste'}}]}}}:'✅ Teste de frequência concluído! Recebimento e resposta pelo número comercial. Nenhuma frequência foi alterada.';
+ try{
+   const result=await send(gigFreqOfficialEnv(env),from,body,msg.id);
+   if(!result?.providerId||result?.skipped)throw Error('Entrega não confirmada pela Meta');
+   await pool.query("UPDATE romeu_gig_freq_pilot SET status='accepted',provider_id=$2,updated_at=now() WHERE inbound_hash=$1 AND status='reserved'",[key,result.providerId]);
+   console.info('GIG FREQUENCY OFFICIAL PILOT '+step+' accepted');
+ }catch(e){
+   await pool.query("UPDATE romeu_gig_freq_pilot SET status='failed',updated_at=now() WHERE inbound_hash=$1 AND status='reserved'",[key]);
+   const reason=String(e?.message||'').match(/Meta rejected reply: HTTP \d+(?: \/ code \d+)?/);
+   console.warn('GIG FREQUENCY OFFICIAL PILOT '+step+' failed'+(reason?' '+reason[0]:''));
+ }
+ return true;
+}
+async function gigFreqPilotReceipt(pool,r){
+ if(!r?.id||!['delivered','read','failed'].includes(r.status))return;
+ await gigFreqPilotEnsure(pool);
+ const result=await pool.query("UPDATE romeu_gig_freq_pilot SET status=$2,updated_at=now() WHERE provider_id=$1 AND (status='accepted' OR status='delivered' AND $2='read') RETURNING step",[String(r.id),r.status]);
+ if(result.rowCount)console.info('GIG FREQUENCY OFFICIAL PILOT '+result.rows[0].step+' '+r.status);
+}
+function gigFrequencyRequest(gig,m){
+ const formId=m.type==='interactive'?String(m.interactive?.button_reply?.id||m.interactive?.list_reply?.id||''):'';
+ const form=/^gigfreq:(?:resume|[0-9a-f]{24}:(?:[1-6]|PULAR))$/.test(formId);
+ if(!gig||!(m.type==='text'||form)||!m.id)return null;
+ const body=m.text?.body||'',tag=packageNorm(body).replace(/[*_]/g,'').trim();
+ const report=/\befetivo\s+total\s+de\s+colaboradores\b/.test(tag)&&/\b\d{1,2}\/\d{1,2}\/(?:20\d{2}|\d{2})\b/.test(tag)&&/\b(?:faltas?|folgas?|atestados?)\b/.test(tag)||/(?:informativo operacional|efetivo operacional|turno\s+(?:tarde|manha|noite|madrugada|diurno|noturno))/.test(tag)&&/\b(?:faltas?|folgas?|atestados?|efetivo operacional)\b/.test(tag);
+ if(form||report||gig.shiftAnswer(body)||gig.query(body)||gig.guide(body)||tag.startsWith('resumo gig ')||/^corrigir .*para (atestado|fj)/.test(tag)||['sim','corrigir','painel gig','resumo gig','ativar alertas gig','parar alertas gig'].includes(tag))return {body,formId:form?formId:null,report,form};
+ return null;
+}
+async function gigFrequencyProcess(gig,env,send,from,m,req,channel){
+ const answer=await gig.message(from,m.id,req.body,Number(m.timestamp)||0,req.formId,channel);
+ if(answer!==null||req.report||req.form){
+   if(answer){
+     const form=await gig.form(from,answer);
+     const result=await send(env,from,form||answer,m.id);
+     if(result?.skipped)throw Error('Outbound disabled');
+     await gig.sent(m.id,from,result);
+   }
+   return true;
+ }
+ return false;
+}
+
 export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAudio,think=conversationalReply}={}){
   const gig=store?.gigPool?gigRuntime(store.gigPool,phone=>env.GIG_ADMIN?phone===env.GIG_ADMIN:allowed.size===1&&allowed.has(phone)):null;
   const allowed=new Set((env.AUTHORIZED_NUMBERS||'').split(',').map(n=>n.replace(/\D/g,'')).filter(Boolean));
   const ready=()=>!!(env.META_VERIFY_TOKEN&&env.META_APP_SECRET&&env.META_ACCESS_TOKEN&&env.META_PHONE_NUMBER_ID&&env.DATABASE_URL&&allowed.size);
-  if(gig&&env.OUTBOUND_ENABLED==='true'&&ready())setInterval(()=>gig.tick((to,body)=>send(env,to,body,undefined)).catch(()=>console.warn('GIG alert unavailable')),300000).unref()
+  if(gig&&env.OUTBOUND_ENABLED==='true'&&ready())setInterval(()=>gig.tick((to,body,route)=>{
+    if(route?.channel==='official'){
+      if(gigFreqOfficialMode(env)!=='live'||!gigFreqFresh(route.stamp))return {skipped:'official_window_closed'};
+      return send(gigFreqOfficialEnv(env),to,body,undefined);
+    }
+    return send(env,to,body,undefined);
+  }).catch(()=>console.warn('GIG alert unavailable')),300000).unref()
   return async function handle(request){
     const url=new URL(request.url);
     if(url.pathname==='/premiacao-gig'||url.pathname==='/premiacao-gig/')return gigWebHandler(request,store?.gigPool);
@@ -2230,7 +2322,7 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
     }
     if(url.pathname==='/'&&request.method==='GET')return new Response(homeHtml,{status:200,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-ancestors 'none'"}});
     if(url.pathname==='/gig/v3')return gig?gig.api(request):json(503,{});
-    if(url.pathname==='/health'&&request.method==='GET')return json(200,{service:'romeu-whatsapp',version:'0.3.2',gig_v3:!!gig,gig_owner_access:!!env.GIG_OWNER_BRIDGE_V8,gig_admin:!!env.GIG_ADMIN||allowed.size===1,status:ready()&&env.OUTBOUND_ENABLED==='true'?'configured':'ready_for_setup',outbound:env.OUTBOUND_ENABLED==='true',meta_configured:!!(env.META_VERIFY_TOKEN&&env.META_APP_SECRET&&env.META_ACCESS_TOKEN&&env.META_PHONE_NUMBER_ID),database_configured:!!env.DATABASE_URL,allowlist_configured:allowed.size>0,audio_configured:speechReady(),ai_configured:aiReady(env)});
+    if(url.pathname==='/health'&&request.method==='GET')return json(200,{service:'romeu-whatsapp',version:'0.3.2',gig_v3:!!gig,gig_frequency_official:gigFreqOfficialMode(env),gig_owner_access:!!env.GIG_OWNER_BRIDGE_V8,gig_admin:!!env.GIG_ADMIN||allowed.size===1,status:ready()&&env.OUTBOUND_ENABLED==='true'?'configured':'ready_for_setup',outbound:env.OUTBOUND_ENABLED==='true',meta_configured:!!(env.META_VERIFY_TOKEN&&env.META_APP_SECRET&&env.META_ACCESS_TOKEN&&env.META_PHONE_NUMBER_ID),database_configured:!!env.DATABASE_URL,allowlist_configured:allowed.size>0,audio_configured:speechReady(),ai_configured:aiReady(env)});
     if(url.pathname==='/internal/romeu/audio'){
       if(request.method!=='POST')return json(405,{error:'method not allowed'});
       if(!centralAuthorized(request.headers.get('authorization'),env.ROMEU_INTERNAL_SECRET))return json(401,{error:'unauthorized'});
@@ -2270,14 +2362,25 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
     for(const entry of data.entry.slice(0,10))for(const change of (entry.changes||[]).slice(0,10)){
       const value=change.value||{};
       if(value.metadata?.phone_number_id===gigLivePhone){
-        // Verify the same signed webhook and exact WABA. Never route official campaign traffic into attendance or personal assistant.
-        if(String(entry.id)!==gigLiveWaba||!store?.gigPool||!gigLiveConfig(env)){ignored++;continue;}
+        // Signed official WABA: award and attendance remain separate; no personal assistant fallback.
+        if(String(entry.id)!==gigLiveWaba||!store?.gigPool){ignored++;continue;}
+        const freqMode=gigFreqOfficialMode(env),award=!!gigLiveConfig(env);
         for(const receipt of (value.statuses||[]).slice(0,50)){
-          try{await gigLiveReceipt(env,store.gigPool,receipt);}catch{errors++;console.warn('GIG OFICIAL receipt unavailable');}
+          if(award)try{await gigLiveReceipt(env,store.gigPool,receipt);}catch{errors++;console.warn('GIG OFICIAL receipt unavailable');}
+          if(freqMode==='pilot')try{await gigFreqPilotReceipt(store.gigPool,receipt);}catch{errors++;console.warn('GIG frequency official pilot receipt unavailable');}
+          if(freqMode==='live'&&gig)try{await gig.receipt(receipt);}catch{errors++;console.warn('GIG frequency official receipt unavailable');}
         }
         for(const msg of (value.messages||[]).slice(0,20)){
-          try{const from=String(msg.from||'').replace(/\D/g,'');if(await gigLiveReply(env,store.gigPool,from,msg)){accepted++;}else{ignored++;}}
-          catch{errors++;console.warn('GIG OFICIAL reply unavailable');}
+          const from=String(msg.from||'').replace(/\D/g,'');
+          try{
+            if(award&&await gigLiveReply(env,store.gigPool,from,msg)){accepted++;continue;}
+            if(freqMode==='pilot'&&await gigFreqPilotReply(env,store.gigPool,send,from,msg)){accepted++;continue;}
+            if(freqMode==='live'&&gig&&ready()&&/^\d{8,16}$/.test(from)&&gigFreqFresh(msg.timestamp)){
+              const req=gigFrequencyRequest(gig,msg);
+              if(req&&await gigFrequencyProcess(gig,gigFreqOfficialEnv(env),send,from,msg,req,'official')){accepted++;continue;}
+            }
+            ignored++;
+          }catch(e){errors++;const reason=String(e?.message||'').match(/Meta rejected reply: HTTP \d+(?: \/ code \d+)?/);console.warn('GIG official request unavailable'+(reason?' '+reason[0]:''));}
         }
         continue;
       }
@@ -2309,20 +2412,11 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
           try{const result=await gigPilotAnswer(env,store.gigPool,from,m.text?.body);if(result!==null){if(result)await send(env,from,result,m.id);accepted++;continue;}}
           catch{errors++;console.warn('GIG questionnaire answer unavailable');continue;}
         }
-        const frequencyFormId=m.type==='interactive'?String(m.interactive?.button_reply?.id||m.interactive?.list_reply?.id||''):'';
-        const frequencyForm=/^gigfreq:(?:resume|[0-9a-f]{24}:(?:[1-6]|PULAR))$/.test(frequencyFormId);
-        if(gig&&(m.type==='text'||frequencyForm)&&m.id&&/^\d{8,16}$/.test(from)&&env.OUTBOUND_ENABLED==='true'&&ready()){
-          const body=m.text?.body||'',tag=packageNorm(body).replace(/[*_]/g,'').trim();
-          const report=/\befetivo\s+total\s+de\s+colaboradores\b/.test(tag)&&/\b\d{1,2}\/\d{1,2}\/(?:20\d{2}|\d{2})\b/.test(tag)&&/\b(?:faltas?|folgas?|atestados?)\b/.test(tag)||/(?:informativo operacional|efetivo operacional|turno\s+(?:tarde|manha|noite|madrugada|diurno|noturno))/.test(tag)&&/\b(?:faltas?|folgas?|atestados?|efetivo operacional)\b/.test(tag);
-          if(frequencyForm||report||gig.shiftAnswer(body)||gig.query(body)||gig.guide(body)||tag.startsWith('resumo gig ')||/^corrigir .*para (atestado|fj)/.test(tag)||['sim','corrigir','painel gig','resumo gig','ativar alertas gig','parar alertas gig'].includes(tag)){
-            try{
-              const answer=await gig.message(from,m.id,body,Number(m.timestamp)||0,frequencyForm?frequencyFormId:null);
-              if(answer!==null||report||frequencyForm){
-                if(answer){const form=await gig.form(from,answer);const result=await send(env,from,form||answer,m.id);if(result?.skipped)throw Error('Outbound disabled');await gig.sent(m.id,from,result)}
-                accepted++;continue
-              }
-            }catch(e){errors++;const reason=String(e?.message||'').match(/Meta rejected reply: HTTP \d+(?: \/ code \d+)?/);console.warn('GIG request requires retry'+(reason?' '+reason[0]:''));continue}
-          }
+        if(gig&&/^\d{8,16}$/.test(from)&&env.OUTBOUND_ENABLED==='true'&&ready()){
+          const req=gigFrequencyRequest(gig,m);
+          if(req)try{
+            if(await gigFrequencyProcess(gig,env,send,from,m,req,'legacy')){accepted++;continue;}
+          }catch(e){errors++;const reason=String(e?.message||'').match(/Meta rejected reply: HTTP \d+(?: \/ code \d+)?/);console.warn('GIG request requires retry'+(reason?' '+reason[0]:''));continue;}
         }
         // A registered Ilê member may receive only the welcome message, never private assistant access.
         if(m.type==='text'&&m.id&&store?.ile?.greet&&env.OUTBOUND_ENABLED==='true'&&(!allowed.has(from)||/\b(o chamado|ax[eé] em dia)\b/i.test(m.text?.body||''))){
@@ -2425,6 +2519,7 @@ if(process.argv[1]&&new URL(import.meta.url).pathname===process.argv[1]){
   void runGigButtonsPilot(env,store?.gigPool).catch(()=>console.warn('GIG button pilot unavailable; no retry'));
   void runGigTeamPreview(env,store?.gigPool).catch(()=>console.warn('GIG award preview unavailable; no retry'));
   void gigLiveConnectSubscription(env,store?.gigPool).then(()=>gigLiveConfig(env)?runGigLiveCampaign(env,store?.gigPool):gigLivePreflight(env)).catch(()=>console.warn('GIG OFICIAL setup unavailable; no retry'));
+  void gigFreqOfficialPreflight(env);
   // Fixed public probe only; never sends a WhatsApp message or uses private context.
   void publicLookup({kind:'news',topic:''}).then(rows=>console.info('ROMEU PUBLIC NEWS PROBE '+(rows.length?'OK '+rows.length:'EMPTY'))).catch(()=>console.warn('ROMEU PUBLIC NEWS PROBE UNAVAILABLE'));
 }
