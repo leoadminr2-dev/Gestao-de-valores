@@ -945,7 +945,12 @@ function guideFormSpec(s,g){
  const yn=[['1','Sim'],['2','Não'],['PULAR','Manter pendência']];
  const options={
   identity:yn,notTeam:yn,scaleConfirm:yn,parityConfirm:yn,hoursConfirm:yn,statusConfirm:yn,complete:yn,
-  name:[['2','Não pertence ao efetivo'],['PULAR','Manter pendência']],
+  name:[...(t.kind==='identity'&&guideValid.has(t.code)?[['1','Adicionar à equipe']]:[]),['2','Não pertence ao efetivo'],['PULAR','Manter pendência']],
+  addDetails:[['2','Voltar'],['PULAR','Manter pendência']],
+  addScale:[['1','12×36'],['2','5×2'],['3','6×1'],['4','6×2'],['PULAR','Manter pendência']],
+  addParity:[['1','Par'],['2','Ímpar'],['PULAR','Manter pendência']],
+  addTurn:[...guideGroup(g,t)?.turns.map(x=>({MANHA:['1','Manhã'],TARDE:['2','Tarde'],NOITE:['3','Noite']}[x])).filter(Boolean)||[],['PULAR','Manter pendência']],
+  addConfirm:[['1','Confirmar cadastro'],['2','Corrigir dados'],['PULAR','Manter pendência']],
   scaleChoice:[['1','12×36'],['2','5×2'],['3','6×1'],['4','6×2'],['PULAR','Manter pendência']],
   parityChoice:[['1','Par'],['2','Ímpar'],['PULAR','Manter pendência']],
   hoursChoice:[['1','06h–18h'],['2','18h–06h'],['PULAR','Manter pendência']],
@@ -955,7 +960,7 @@ function guideFormSpec(s,g){
   protected:[['1','Manter o registro'],['2','Encaminhar à gestão']]
  }[t.stage];
  if(!options||options.length<2)return null;
- const binding=hash(JSON.stringify([s.month,s.version,g.from,g.stamp,t.key,t.stage,t.id,t.index,t.candidates,t.code,t.reportHours,t.reportScale])).slice(0,24);
+ const binding=hash(JSON.stringify([s.month,s.version,g.from,g.stamp,t.key,t.stage,t.id,t.index,t.candidates,t.code,t.reportHours,t.reportScale,t.addDraft])).slice(0,24);
  return {binding,options};
 }
 function guideFormCommand(s,g,id){
@@ -1007,7 +1012,12 @@ function guidePrompt(s,g){
    if(!c||!guideActive(c,t.day)){t.stage='name';continue}
    const label=[c.name,c.scale||'escala não informada',c.parity&&c.parity!=='?'?c.parity:'',c.turn].filter(Boolean).join(' • ');
    q='“'+t.name+'” ('+(guideLabel[t.code]||t.code)+') corresponde a '+label+'?\n1 - Sim\n2 - Não\nPULAR - Não sei';
-  }else if(t.stage==='name')q='Não identifiquei “'+name+'” na equipe.\nInforme NOME: nome completo, ou 2 - Não pertence a este efetivo, ou PULAR - Não sei.';
+  }else if(t.stage==='name')q='Não identifiquei “'+name+'” na equipe.\nInforme NOME: nome completo para localizar um cadastro existente.\n'+(t.kind==='identity'&&guideValid.has(t.code)?'1 - Adicionar à equipe\n':'')+'2 - Não pertence ao efetivo\nPULAR - Manter pendência';
+  else if(t.stage==='addDetails')q='Adicionar “'+t.name+'” à equipe.\nInforme nome completo, matrícula e função separados por |.\nEx.: NOME: MARIA SILVA SANTOS | 123456 | ASG\n2 - Voltar\nPULAR - Manter pendência';
+  else if(t.stage==='addScale')q=t.addDraft.name+'\nQual é a escala correta?\n1 - 12x36\n2 - 5x2\n3 - 6x1\n4 - 6x2\nPULAR - Manter pendência';
+  else if(t.stage==='addParity')q=t.addDraft.name+'\nQual é o plantão?\n1 - Par\n2 - Ímpar\nPULAR - Manter pendência';
+  else if(t.stage==='addTurn')q=t.addDraft.name+'\nQual é o turno?\n'+group.turns.map(x=>({'MANHA':'1 - Manhã','TARDE':'2 - Tarde','NOITE':'3 - Noite'})[x]).join('\n')+'\nPULAR - Manter pendência';
+  else if(t.stage==='addConfirm'){const d=t.addDraft;q='Confirma '+(d.existing?'o vínculo ao cadastro existente':'a inclusão na equipe')+'?\n'+[d.name,d.mat,d.job,d.scale,d.parity,d.turn].filter(Boolean).join(' • ')+'\n'+(d.existing?'Manter cadastro existente.':'Início na equipe: '+day+'.')+'\nApontamento confirmado pela supervisão: '+(guideLabel[t.code]||t.code)+'.\n1 - Confirmar\n2 - Corrigir dados\nPULAR - Manter pendência';}
   else if(t.stage==='notTeam')q='Confirma que “'+name+'” não pertence ao efetivo deste dia?\n1 - Sim\n2 - Não';
   else if(t.stage==='scaleConfirm')q=name+(t.reportScale&&t.reportScale!==clean(r.scale)?'\nCadastro: '+(clean(r.scale)||'não informado')+' • Efetivo: '+t.reportScale:'')+'\nConfirma a escala '+(t.reportScale||clean(r.scale))+'?\n1 - Sim\n2 - Não\nPULAR - Não sei';
   else if(t.stage==='scaleChoice')q=name+'\nQual é a escala correta?\n1 - 12x36\n2 - 5x2\n3 - 6x1\n4 - 6x2\nPULAR - Não sei';
@@ -1046,6 +1056,64 @@ function guideFinishTask(s,g,t,code){
  if(t.kind==='identity'&&group.complete&&!g.tasks.some(x=>x.kind==='complete'&&x.day===t.day&&x.scope===t.scope)&&guideFill(s,g,group))guideAddRemaining(s,g,group)
  return true;
 }
+// All new roster data is staged until the supervisor explicitly confirms it.
+// Existing names/matrículas are linked, never duplicated or moved to a different shift.
+function guideAddDraft(s,g,t,n){
+ const group=guideGroup(g,t),fail=message=>message+'\n\n'+guidePrompt(s,g);
+ if(!group||t.kind!=='identity'||!guideValid.has(t.code))return fail('Cadastro não disponível para esta pendência.');
+ const nextTurn=()=>{if(group.turns.length===1){t.addDraft.turn=group.turns[0];t.stage='addConfirm'}else t.stage='addTurn';return guidePrompt(s,g)};
+ if(t.stage==='addDetails'){
+  if(n==='2'){delete t.addDraft;t.stage='name';return guidePrompt(s,g)}
+  if(!/^NOME\s*:?\s+/.test(n))return fail('Informe NOME: nome completo | matrícula | função.');
+  const parts=n.replace(/^NOME\s*:?\s+/,'').split('|').map(x=>x.trim());
+  const [name,mat,job]=parts;
+  if(parts.length!==3||!plainPerson(name)||name.length>85||!/^[A-Z0-9.-]{1,32}$/.test(mat)||!job||job.length>40||/[<>\r\n]/.test(job))return fail('Confira nome completo, matrícula e função.');
+  const byName=s.rows.filter(r=>clean(r.name)===name),byMat=s.rows.filter(r=>clean(r.mat)===mat);
+  const found=[...new Set([...byName,...byMat])];
+  if(found.length){
+   if(found.length!==1||byName.length!==1||byMat.length!==1||byName[0]!==byMat[0])return fail('Nome ou matrícula já cadastrados com outros dados. Confira o cadastro; não será criada duplicidade.');
+   const r=found[0];
+   if(!guideActive(r,t.day)||!group.turns.includes(r.turn)||r.missing)return fail('Colaborador já cadastrado, mas não ativo neste turno. A gestão deve conferir o vínculo; não será criada duplicidade.');
+   t.addDraft={name:r.name,mat:r.mat,job:r.job,scale:r.scale,parity:r.parity,turn:r.turn,existing:r.id};t.stage='addConfirm';return guidePrompt(s,g);
+  }
+  t.addDraft={name,mat,job};t.stage='addScale';return guidePrompt(s,g);
+ }
+ const d=t.addDraft;if(!d)return fail('Inicie novamente o cadastro.');
+ if(t.stage==='addScale'){
+  const scale={'1':'12X36','2':'5X2','3':'6X1','4':'6X2'}[n];if(!scale)return guidePrompt(s,g);d.scale=scale;d.parity='';
+  if(scale==='12X36'){t.stage='addParity';return guidePrompt(s,g)}return nextTurn();
+ }
+ if(t.stage==='addParity'){if(!['1','2'].includes(n))return guidePrompt(s,g);d.parity=n==='1'?'PAR':'IMPAR';return nextTurn()}
+ if(t.stage==='addTurn'){const turn={'1':'MANHA','2':'TARDE','3':'NOITE'}[n];if(!group.turns.includes(turn))return fail('Selecione o turno autorizado.');d.turn=turn;t.stage='addConfirm';return guidePrompt(s,g)}
+ if(t.stage!=='addConfirm')return guidePrompt(s,g);
+ if(n==='2'){delete t.addDraft;t.stage='addDetails';return guidePrompt(s,g)}
+ if(n!=='1')return guidePrompt(s,g);
+ if(!group.turns.includes(d.turn)||s.closed?.[t.day])return fail('Turno ou dia indisponível.');
+ const aliases=s.aliases??={},alias=clean(t.name),aliasKey=d.turn+'|'+alias;
+ let row=d.existing?s.rows.find(r=>r.id===d.existing):null;
+ if(d.existing){if(!row||!guideActive(row,t.day)||row.turn!==d.turn||clean(row.name)!==clean(d.name)||clean(row.mat)!==clean(d.mat))return fail('Cadastro alterado. Corrija os dados.');}
+ else{
+  if(s.rows.some(r=>clean(r.name)===clean(d.name)||clean(r.mat)===clean(d.mat)))return fail('Nome ou matrícula já cadastrados. Corrija os dados para localizar o cadastro.');
+  if(Object.keys(s.closed||{}).some(x=>+x>=t.day))return fail('Há dia fechado após esta entrada. A gestão precisa conferir a data antes de cadastrar.');
+  const id=Math.max(19,...s.rows.map(r=>r.id))+1;
+  if(id>392)return fail('Limite de linhas do modelo atingido. A gestão precisa conferir.');
+  if(!['12X36','5X2','6X1','6X2'].includes(d.scale)||d.scale==='12X36'&&!['PAR','IMPAR'].includes(d.parity))return fail('Confira escala e plantão.');
+  row={id,mat:d.mat,name:d.name,job:d.job,scale:d.scale,turn:d.turn,parity:d.parity||'',start:t.day,added:true,days:Array(31).fill('')};
+ }
+ if(aliases[aliasKey]&&aliases[aliasKey]!==row.id||s.rows.some(r=>r.id!==row.id&&group.turns.includes(r.turn)&&clean(r.name)===alias))return fail('A abreviação pertence a outro cadastro. A gestão precisa conferir.');
+ const isNew=!d.existing;
+ if(isNew)s.rows.push(row);
+ const priorId=t.id,priorCandidates=t.candidates;t.id=row.id;t.candidates=[row.id];
+ if(!guideForRow(s,g,t,row,t.code)){if(isNew)s.rows.pop();t.id=priorId;t.candidates=priorCandidates;return fail('Há apontamento protegido ou outro turno confirmado. Não alterei o cadastro.');}
+ // Explicitly confirmed alias: future reports can match this same person.
+ if(nameWords(alias).length>=2)aliases[aliasKey]=row.id;
+ if(isNew)s.version=Date.now();
+ ;(s.audit??=[]).push({month:s.month,key:t.day+'-'+row.turn,id:row.id,by:g.by,time:Date.now(),action:isNew?'Colaborador adicionado à equipe':'Identidade vinculada ao cadastro',reason:'Cadastro confirmado pelo WhatsApp',actor:group.actor});
+ g.tasks.shift();g.resolved++;
+ if(group.complete&&!g.tasks.some(x=>x.kind==='complete'&&x.day===t.day&&x.scope===t.scope)&&guideFill(s,g,group))guideAddRemaining(s,g,group);
+ guideIssueSync(s,g);
+ return '✅ '+row.name+' — '+(isNew?'adicionado à equipe':'cadastro identificado')+'; '+(guideLabel[t.code]||t.code)+' registrado. Pendência resolvida.\n\n'+guidePrompt(s,g);
+}
 function guideAnswer(s,g,text,stamp,bareReply=false){
  if(stamp&&g.stamp&&stamp<g.stamp)return '';
  g.stamp=Math.max(g.stamp||0,stamp||0);
@@ -1058,11 +1126,13 @@ function guideAnswer(s,g,text,stamp,bareReply=false){
  const defer=()=>{g.deferred.push(g.tasks.shift());return 'Pendência mantida em aberto.\n\n'};
  let prefix='';
  if(n==='PULAR'||n==='NAO SEI'){prefix=defer();if(t.stage==='complete'||guideGroup(g,t)?.complete&&!g.tasks.some(x=>x.kind==='identity'&&x.day===t.day&&x.scope===t.scope))guideAddRemaining(s,g,guideGroup(g,t))}
+ else if(t.stage.startsWith('add'))return guideAddDraft(s,g,t,n);
  else if(t.stage==='identity'){
   if(n==='1'){const id=t.candidates[t.index||0];t.id=id;t.stage='prepare'}
   else if(n==='2'){t.index=(t.index||0)+1;t.stage=t.index<t.candidates.length?'identity':'name'}else return guidePrompt(s,g);
  }else if(t.stage==='name'){
-  if(n==='2'){t.stage='notTeam'}
+  if(n==='1'&&t.kind==='identity'&&guideValid.has(t.code)){delete t.addDraft;t.stage='addDetails'}
+  else if(n==='2'){t.stage='notTeam'}
   else if(/^NOME\s*:?\s+/.test(n)){
    const input=n.replace(/^NOME\s*:?\s+/,'').trim(),group=guideGroup(g,t);
    const found=s.rows.filter(x=>guideActive(x,t.day)&&group.turns.includes(x.turn)&&clean(x.name)===input);
@@ -1292,7 +1362,7 @@ function panelGuideCases(s,who,role){
 function panelGuideView(s,g,key,answer){
  const spec=guideFormSpec(s,g),t=g.tasks?.[0],current=t&&t.day+'|'+t.scope===key;
  const status=guideSubmissionStatus(s,g,key);
- return {text:answer,options:current&&spec?spec.options:[],binding:current&&spec?spec.binding:null,stage:current?t.stage:null,status};
+ return {text:answer,options:current&&spec?spec.options:[],binding:current&&spec?spec.binding:null,stage:current?(t.stage==='addDetails'?'name':t.stage):null,status};
 }
 function panelGuideAction(s,b,who,role,actor){
  assert(s.month===b.month&&!s.roll,'Mês alterado. Atualize o painel.');
@@ -1308,7 +1378,7 @@ function panelGuideAction(s,b,who,role,actor){
   const t=g.tasks?.[0],spec=guideFormSpec(s,g);
   assert(t&&inGroup(t)&&spec&&spec.binding===b.binding,'Pergunta mudou. Abra novamente antes de responder.');
   const input=clean(b.answer||'');
-  assert(input.length<=120&&(spec.options.some(([v])=>v===input)||t.stage==='name'&&/^NOME\s*:\s*\S/.test(input)||t.stage==='hoursChoice'&&/^HORARIO\s*:\s*\S/.test(input)),'Escolha uma opção válida.');
+  assert(input.length<=120&&(spec.options.some(([v])=>v===input)||['name','addDetails'].includes(t.stage)&&/^NOME\s*:\s*\S/.test(input)||t.stage==='hoursChoice'&&/^HORARIO\s*:\s*\S/.test(input)),'Escolha uma opção válida.');
   const prior=g.by,priorAudit=(s.audit||[]).length;
   try{g.by=actor;reply=guideAnswer(s,g,input,0,false);}finally{g.by=prior;}
   for(const a of (s.audit||[]).slice(priorAudit)){a.by=actor;a.actorRole=role;a.actorId=who||'gestao';a.reason=String(a.reason||'').replace('pelo WhatsApp','pelo site');}
