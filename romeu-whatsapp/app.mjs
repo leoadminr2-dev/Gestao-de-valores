@@ -1558,6 +1558,21 @@ function coverage9(s,day){
  return {total,ok,left,pct:total?(100*ok/total).toFixed(1).replace('.',',')+'%':'—',groups,totals,list}
 }
 function dayCoverage(s,day){return s.closed?.[day]?.snapshot||coverage9(s,day)}
+
+// Presentation and notification deadlines do not alter the ledger or closing validation.
+function deadlineCoverage(s,day,clock=local()){
+ const raw=dayCoverage(s,day),date=s.month+'-'+String(day).padStart(2,'0'),today=clock.slice(0,10),hour=+clock.slice(11,13);
+ const roster=new Map((s.rows||[]).map(r=>[String(r.id),r])),groups={};
+ const list=raw.list.map(x=>{
+  const r=roster.get(String(x.id)),turn=r&&isFiveTwo(r,day)?'MANHA':x.turn,limit=turn==='NOITE'||turn==='SEM TURNO'?23:14,scopes=turn==='NOITE'?['NOITE']:turn==='SEM TURNO'?[]:[turn,'DIA'];
+  const received=scopes.some(t=>s.done?.[day+'-'+t])||Object.values(s.pending||{}).some(p=>scopes.some(t=>p.key===day+'-'+t))||Object.values(s.guides||{}).some(g=>g.month===s.month&&Object.values(g.groups||{}).some(v=>Object.hasOwn(v,'parity')&&Number(v.day)===day&&scopes.includes(v.scope)))||Object.values(s.issues||{}).some(x=>x.month===s.month&&Number(x.proposal?.day??x.day)===day&&scopes.includes(x.proposal?.turn||x.scope));
+  const waiting=!!x.why&&!s.closed?.[day]&&(date>today||date===today&&hour<limit&&!received);
+  const g=groups[x.turn]??={total:0,ok:0,left:0,waiting:0};g.total++;if(waiting)g.waiting++;else if(x.why)g.left++;else g.ok++;
+  return {...x,waiting,pending:!!x.why&&!waiting};
+ });
+ return {...raw,groups,list,waiting:list.filter(x=>x.waiting).length,left:list.filter(x=>x.pending).length};
+}
+
 function revision9(s,day){return hash(JSON.stringify([s.month,day,s.version,s.closed?.[day]?.time||0,dayCoverage(s,day).list.map(v=>[v.id,v.code,v.turn,v.why,v.source,v.name]),Object.values(s.done).filter(x=>x.day===day).map(x=>x.time)]))}
 function query9(t){return /^(?:QUEM (?:AINDA )?ESTA SEM APONTAMENTO|QUANTAS FALTAS TIVEMOS HOJE|QUAL (?:O )?ABSENTEISMO (?:DESTE|DO) MES|QUAIS SUPERVISORES AINDA NAO ENVIARAM O EFETIVO|COMO ESTA O FECHAMENTO DE ONTEM|PENDENTES GIG|FALTAS GIG|ABSENTEISMO GIG|SUPERVISORES GIG|RESUMO ONTEM)\??$/.test(clean(t).replace(/^ROMEU[, ]+/,''))}
 function answer9(s,text){
@@ -1568,27 +1583,27 @@ function answer9(s,text){
  return view?daily({...view,month},+prev.slice(8,10)):'Período indisponível.'
  }
  if(s.month!==dt.slice(0,7)||s.roll)return 'Confira a importação da frequência do mês.'
- const a=dayCoverage(s,day)
+ const a=deadlineCoverage(s,day)
  if(t.includes('ABSENTEISMO')){
  let n=0,d=0
  for(let i=1;i<=day;i++){let c=dayCoverage(s,i).totals;let x=(c.FJ||0)+(c.FN||0);n+=x;d+=x+(c.P||0)}
  return d?'Mês até hoje • '+(100*n/d).toFixed(1).replace('.',',')+'% de ausências entre os registros P, FN e FJ. '+n+' ausências em '+d+' registros.':'Sem base para cálculo.'
  }
- if(t.includes('FALTAS'))return 'Faltas hoje: '+(a.totals.FN||0)+' • Pendentes: '+a.left
+ if(t.includes('FALTAS'))return 'Faltas hoje: '+(a.totals.FN||0)+' • Pendentes: '+a.left+' • Aguardando efetivo: '+a.waiting
  if(t.includes('SUPERVISORES'))return ['DIA','NOITE'].map(scope=>{
   const ts=physicalTurns(scope),staff=Object.values(s.people).filter(p=>operationalScope(p)===scope).map(p=>p.name);
   const received=ts.some(turn=>s.done[day+'-'+turn]||Object.values(s.pending).some(x=>x.key===day+'-'+turn)||Object.values(s.issues).some(x=>x.month===s.month&&x.proposal?.key===day+'-'+turn));
   const questions=Object.values(s.guides||{}).some(g=>g.month===s.month&&[...g.tasks,...g.deferred].some(t=>t.day===day&&guideGroup(g,t)?.turns.some(turn=>ts.includes(turn))));
   const complete=ts.every(turn=>s.done[day+'-'+turn]&&!a.groups[turn]?.left)&&!questions;
-  return shiftLabel(scope)+' • '+(complete?'Confirmado':received?'Recebido, em revisão':'Sem envio confirmado')+' • Lideranças vinculadas: '+(staff.join(', ')||'sem cadastro')
+  return shiftLabel(scope)+' • '+(complete?'Confirmado':received?'Recebido, em revisão':+local().slice(11,13)<(scope==='NOITE'?23:14)?'Aguardando efetivo até '+(scope==='NOITE'?23:14)+'h':'Informativo não recebido no prazo')+' • Lideranças vinculadas: '+(staff.join(', ')||'sem cadastro')
  }).join('\n')
- return 'Pendentes hoje: '+a.left+'\n'+a.list.filter(x=>x.why).slice(0,35).map(x=>x.name+' • '+x.turn).join('\n')+(a.left>35?'\nLista completa no painel.':'')
+ return 'Pendentes hoje: '+a.left+' • Aguardando efetivo: '+a.waiting+'\n'+a.list.filter(x=>x.pending).slice(0,35).map(x=>x.name+' • '+x.turn).join('\n')+(a.left>35?'\nLista completa no painel.':'')
 }
 function daily(s,day){
  if(!s.month||!Number.isInteger(day)||day<1||day>new Date(+s.month.slice(0,4),+s.month.slice(5),0).getDate())return 'Confira o dia solicitado.'
- const {total,ok,left,pct,groups,totals}=dayCoverage(s,day)
+ const {total,ok,left,waiting,pct,groups,totals}=deadlineCoverage(s,day)
  const labels={P:'Presenças',FN:'Faltas',FO:'Folgas',FJ:'Atestados',IN:'INSS',FE:'Férias',NI:'Não iniciado',SUS:'Suspensão',DH:'Declaração de horas',DES:'Desligado'}
- return ['Galeão • Prévia '+day+'/'+s.month.slice(5),'Tratativas '+ok+'/'+total+' • '+pct,'Pendentes '+left,...Object.entries(groups).map(([t,g])=>t+' '+g.ok+'/'+g.total+' • faltam '+g.left),Object.entries(totals).map(([c,n])=>(labels[c]||c)+' '+n).join(' • '),(s.closed?.[day]?'Dia fechado • ':'Em aberto • ')+'Turnos confirmados '+turns.filter(t=>s.done[day+'-'+t]).length+'/3'].join('\n')
+ return ['Galeão • Prévia '+day+'/'+s.month.slice(5),'Tratativas '+ok+'/'+total+' • '+pct,'Pendentes '+left+' • Aguardando efetivo '+waiting,...Object.entries(groups).map(([t,g])=>t+' '+g.ok+'/'+g.total+' • pendentes '+g.left+(g.waiting?' • aguardando '+g.waiting:'')),Object.entries(totals).map(([c,n])=>(labels[c]||c)+' '+n).join(' • '),(s.closed?.[day]?'Dia fechado • ':'Em aberto • ')+'Turnos confirmados '+turns.filter(t=>s.done[day+'-'+t]).length+'/3'].join('\n')
 }
 function archive(s){
  s.archives[s.month]={rows:s.rows,done:s.done,model:s.model,closed:s.closed||{},autoReview:s.autoReview||{},guides:s.guides||{},aliases:s.aliases||{},issues:Object.fromEntries(Object.entries(s.issues||{}).filter(([,x])=>x.month===s.month)),version:s.version,referencePeople:s.referencePeople?.month===s.month?s.referencePeople:undefined};s.closed={}
@@ -1651,6 +1666,9 @@ function guideReminder(s,who,g,admin,now,hour){
  for(const t of [...(g.tasks||[]),...(g.deferred||[])]){
   const group=guideGroup(g,t);
   if(!group||s.closed?.[t.day]||!group.turns.every(x=>scopes.includes(x)))continue;
+  const date=s.month+'-'+String(t.day).padStart(2,'0'),today=local().slice(0,10),limit=group.turns.every(x=>x==='NOITE')?23:14;
+  const received=Object.hasOwn(group,'parity')||group.turns.some(turn=>s.done?.[t.day+'-'+turn]);
+  if(date>today||date===today&&hour<limit&&!received)continue;
   if(t.kind==='person'&&t.id){
    if(isFiveTwo(s.rows.find(r=>r.id===t.id))&&role.turn!=='MANHA')continue;
    if(!coverage.has(t.day))coverage.set(t.day,coverage9(s,t.day));
@@ -2058,10 +2076,10 @@ function gigRuntime(pool,admin){
       g.reminder={at:p.at,count:p.count,status:'reserved'};
       out.push({...p,guided:true,route:s.freqChannels?.[id]||null});
      }
-     if(hour<10)return out.length?out:null
+     if(hour<14)return out.length?out:null
      for(let [id,p] of Object.entries(s.notify)){
       if(Date.now()-p.last>23*3600000||(!p.owner&&!s.people[id])||(p.owner&&!admin(p.from)))continue
-      const scope=operationalScope(s.people[id]),deadline=p.owner?22:scope==='DIA'?10:22,ts=physicalTurns(scope);
+      const scope=operationalScope(s.people[id]),deadline=p.owner?22:scope==='DIA'?14:23,ts=physicalTurns(scope);
       if(out.some(q=>q.id===id)||hour<deadline||p.date===day||(!p.owner&&(!scope||!shiftOnDuty(scope,hour)||s.closed?.[+day.slice(-2)]||ts.every(turn=>s.done[+day.slice(-2)+'-'+turn]))))continue
       p.date=day;out.push({id,from:p.from,route:s.freqChannels?.[id]||null,body:p.owner?daily(s,+day.slice(-2)):'Galeão • Informativo '+shiftLabel(scope)+' pendente ou incompleto. Encaminhe o efetivo do período.'})
      }
