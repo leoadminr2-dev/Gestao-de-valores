@@ -508,21 +508,21 @@ function parseReport(s,b,role,owner){
  assert(s.month===y+'-'+m.padStart(2,'0')&&+m>=1&&+m<=12&&day>0&&dt.getUTCDate()===day&&s.month+'-'+String(day).padStart(2,'0')<=local().slice(0,10),'Confira a data e o mês aberto.');
  assert(!s.closed?.[day],'Dia fechado. Consulte a gestão.');
  const p=t.match(/PLANTAO\s+(IMPAR|PAR)\b/);assert(!p||p[1]===parity,'Confira o plantão informado.');
- const supervisorLines=b.lines.map(clean).filter(l=>/^\W*SUPERVISOR(?:A)?\s*:/.test(l));
+ const supervisorLines=b.lines.map(clean).filter(l=>/^\W*(?:SUPERVISOR(?:A)?|SUPERVISAO)\s*:/.test(l));
  const header=t.match(/TURNO\s+(MANHA|TARDE|NOITE|MADRUGADA|DIURNO|NOTURNO)/)?.[1],normalized=header==='MADRUGADA'||header==='NOTURNO'?'NOITE':header==='DIURNO'?'DIA':header;
  const scope=reportedSupervisor(b.sender)||roleAuthority(role)||supervisorLines.map(reportedSupervisor).find(Boolean)||normalized||role.turn||b.confirmedShift;
  assert(['DIA',...turns].includes(scope),'Não identifiquei o turno. Informe o nome da supervisão ou o horário.');
  const scopeTurns=scope==='DIA'?['MANHA','TARDE']:[scope];
  const assigned=roleAuthority(role)||role.turn;
  assert(owner||assigned&&(assigned==='DIA'?scopeTurns.every(x=>x!=='NOITE'):scopeTurns.includes(assigned)),'Este turno não está no seu cadastro.');
- let cat='',roster=false,lead=false,totals={},items=[],notes=[];
- function add(code,val,summary=false){
+ let cat='',roster=false,lead=false,totals={},items=[],notes=[],post='',section='';
+ function add(code,val,summary=false,context={}){
   const sourceCode=code;let info=clean(val); const medical=code==='FN'||code==='FJ'?info.match(/(?:\s+|\s*[-–:]\s*|\s*\(\s*)(?:ATM|ATESTADO(?: MEDICO)?)\s*\)?[.,;:]*$/):null;if(medical){code='FJ';info=info.slice(0,medical.index).trim()}
    const hours=reportedHours(info),scale=info.match(/\b(12\s*[X×]\s*36|5\s*[X×]\s*2|6\s*[X×]\s*[12])\b/)?.[1]?.replace(/[\s×]/g,x=>x==='×'?'X':'')||'';
   let value=personName(info.replace(/^[^A-Z]+/,'')).replace(/\([^)]*\)/g,' ').replace(/\s+(?:ESCALA\s*:?)?\s*(?:12\s*[X×]\s*36|5\s*[X×]\s*2|6\s*[X×]\s*[12])\s*$/,'').replace(/\s*[-–]\s*\d.*$/,'').replace(/\s+\d{1,2}(?::\d{2})?\s*H(?:S|ORAS?)?.*$/,'').replace(/[.,;:]+$/,'').replace(/\s+/g,' ').trim();
   if(!value||placeholderName(value)||/^(?:NENHUM[A]?|ZERO|SEM FALTAS|SEM FOLGAS|RF\b|APOIO DA SUPERVISAO|LIDERANCAS?\b)/.test(value)||!/[A-Z]/.test(value))return;
   if(code==='FN'&&/\s+SUSPENSAO$/.test(value)){code='SUS';value=value.replace(/\s+SUSPENSAO$/,'')}
-  for(const name of value.split(/\s+E\s+(?=[A-Z])|[;•]/).map(personName).filter(x=>x&&!placeholderName(x)))items.push({code,name,summary,hours,scale,sourceCode});
+  for(const name of value.split(/\s+E\s+(?=[A-Z])|[;•]/).map(personName).filter(x=>x&&!placeholderName(x)))items.push({code,name,summary,hours,scale,sourceCode,context});
  }
  for(const raw of b.lines){
   const line=clean(raw).replace(/^[^A-Z0-9]+/,'').trim();
@@ -530,7 +530,7 @@ function parseReport(s,b,role,owner){
   if(/^(?:INFORMATIVO OPERACIONAL|NFORMATIVO OPERACIONAL|DATA\b|PLANTAO\b|TURNO\b|(?:RIO\s+)?\d{1,2}\/\d{1,2}\/\d{4})/.test(line))continue;
   if(/^EFETIVO OPERACIONAL/.test(line)){roster=true;cat='';lead=false;continue}
   if(/^LIDERANC/.test(line)){cat='';lead=false;continue}
-  if(/^ENCARREGADOS?\b/.test(line)){lead=true;cat='';continue}
+  if(/^ENCARREGAD[OA]S?\s*:?$/.test(line)){lead=true;cat='';post='';section='';continue}
   let h=line.match(/^(FALTAS?|FOLGAS?|ATESTADOS?(?: MEDICOS?)?|SUSPENSOES?|PRESENCAS?|PRESENTES?)(?:\s+ESCALA)?\s*:\s*(.*)$/);
   if(h){cat=occurrenceCode(h[1]);const tail=h[2].trim();
    if(!roster&&cat!=='P'){totals[cat]=/^\d+$/.test(tail)?+tail:null;if(tail&&!/^\d+$/.test(tail))add(cat,tail,true)}
@@ -541,12 +541,19 @@ function parseReport(s,b,role,owner){
    if(/^\d+$/.test(line)){if(totals[cat]===null)totals[cat]=+line;continue}
    add(cat,line,true);continue
   }
-  const supervisor=line.match(/^SUPERVISOR(?:A)?\s*:\s*(.+)$/);
-  if(supervisor){roster=true;add('P',supervisor[1]);continue}
-  if(roster&&lead){const leadName=line.match(/^(?:PIER|DOMESTICA|PUBLICA|PATIO|SAGUAO)\s*:\s*(.+)$/);if(leadName){add('P',leadName[1]);continue}if(!/^RF\b/.test(line))lead=false}
-  if(roster){const person=line.match(/^\d+\s*[.)-]\s*(.*)$/);if(person)add('P',person[1]);}
+  const supervisor=line.match(/^(?:SUPERVISOR(?:A)?|SUPERVISAO)\s*[:.]\s*(.+)$/);
+  if(supervisor){roster=true;add('P',supervisor[1],false,{role:'SUPERVISOR',post:'SUPERVISAO'});continue}
+  if(roster&&lead){const leadName=line.match(/^(PIER(?: SUL)?|DOMESTIC[OA]|PUBLIC[OA]|PATIO|SAGUAO|INTERNACIONAL)\s*:\s*(.+)$/);if(leadName){add('P',leadName[2],false,{role:'ENCARREGADO',post:leadName[1]});continue}if(/^RF\b|^_+$/.test(line))continue;lead=false}
+  if(roster){const person=line.match(/^(\d+)\s*[.)●-]\s*(.*)$/);if(person){add('P',person[2],false,{role:section,post,slot:person[1]});continue}
+   if(/^RF\b|^RENDICAO\b|^OBS\b|^APOIO\b|^_+$/.test(line))continue;
+   if(/\b(?:TPS\s*\d|EMBARQUE|DESEMBARQUE|MEZANINO|PIER|SAGUAO|PRACA|PATIO|COLETORES?|OPERADOR|BANHEIROS?|C\.O\.R|PAPH|FRALDARIO|JIRAU)\b|\b[A-Z]\d[PRJ][MF]\d?\b/.test(line)){
+    const codes=line.match(/\b[A-Z]\d[PRJ][MF]\d?\b|\b[A-Z]J[PR][MF]\d?\b/g);
+    if(codes){post=[...new Set(codes)].sort().join('/');section='BANHEIRO'}
+    else {post=line;section=/COLETOR/.test(line)?'COLETOR':/OPERADOR/.test(line)?'OPERADOR':/PATIO/.test(line)?'PATIO':/SAGUAO/.test(line)?'SAGUAO':/PRACA/.test(line)?'PRACA':''}
+   }
+  }
  }
- const distinct=items.filter((x,i)=>items.findIndex(y=>x.code===y.code&&x.name===y.name&&x.summary===y.summary)===i);
+ const distinct=items.filter((x,i)=>items.findIndex(y=>x.code===y.code&&x.name===y.name&&x.summary===y.summary&&JSON.stringify(x.context)===JSON.stringify(y.context))===i);
  for(const code of Object.keys(totals)){
   const got=distinct.filter(x=>x.summary&&(x.code===code&&x.sourceCode===code||code==='FN'&&x.sourceCode==='FN'&&['SUS','FJ'].includes(x.code))).length;
   if(totals[code]!==null&&got!==totals[code])notes.push('Total de '+(code==='FN'?'faltas':code==='FO'?'folgas':'ocorrências')+' divergente');
@@ -587,6 +594,36 @@ function removeAutoMember(v,id){delete v.map[id];if(v.nominal)delete v.nominal[i
 // A daily P/FO/FN is a single attendance record, regardless of where it was repeated.
 // Scope is still required before writing into a different roster; an already identical
 // occurrence elsewhere must not be counted twice or lead to a needless question.
+function contextualIdentity(s,t,rows){
+ const name=clean(personName(t.name||'')),words=nameWords(name),c=t.context||t.reportContext||{},parity=t.day%2?'IMPAR':'PAR';
+ const same=r=>words.length>=2&&words.every(w=>nameWords(r.name).includes(w));
+ const eligible=rows.filter(same),ref=s.referencePeople?.month===s.month?s.referencePeople.rows||[]:[];
+ const profile=r=>ref.find(x=>clean(x.name)===clean(r.name)||r.mat&&x.mat&&clean(x.mat)===clean(r.mat));
+ const active=eligible.filter(r=>profile(r)?.active===true&&!['DES','NI'].includes(r.manual?.[t.day]?.code||r.days[t.day-1]||Object.values(s.done||{}).find(v=>v.day===t.day&&v.map?.[r.id]==='DES')?.map[r.id]));
+ if(c.role&&['SUPERVISOR','ENCARREGADO','OPERADOR','COLETOR'].includes(c.role)){
+  const sameRole=eligible.filter(r=>{const j=clean(profile(r)?.job||r.job||'');return j.includes(c.role)});
+  if(sameRole.length===1)return sameRole[0];
+ }
+ const key=[t.scope,parity,c.role||'',c.post||'',c.slot||'',name].join('|'),learned=s.reportPositions?.[key];
+ if(c.post&&learned&&learned.month===s.month){const r=rows.find(x=>x.id===learned.id&&clean(x.name)===learned.fullName);if(r&&(!eligible.length||eligible.some(x=>x.id===r.id)))return r}
+ // Older questions did not persist the post. Match repeated history only
+ // with the same nominal spelling, plantão and explicit hours.
+ if(!c.post&&(t.reportHours||t.hours)){
+  const history=Object.entries(s.reportPositions||{}).filter(([k,x])=>k.startsWith(t.scope+'|'+parity+'|')&&k.endsWith('|'+name)&&x.month===s.month&&x.hours===(t.reportHours||t.hours)&&x.day<t.day);
+  const ids=new Set(history.map(([,x])=>x.id));if(ids.size===1){const x=history[0][1],r=rows.find(y=>y.id===x.id&&clean(y.name)===x.fullName);if(r&&(!eligible.length||eligible.some(y=>y.id===r.id)))return r}
+ }
+ // A verified active SRA profile beats a homonym explicitly marked desligado,
+ // never a missing/unverified SRA profile alone.
+ if(eligible.length>1&&active.length===1&&eligible.every(r=>r===active[0]||r.exitDay&&r.exitDay<=t.day+1&&Object.values(s.done||{}).some(v=>v.day===t.day&&v.map?.[r.id]==='DES')))return active[0];
+ return null;
+}
+function learnReportPosition(s,t,r){
+ const c=t.context||t.reportContext||{};if(!c.post||!r||!t.scope)return;
+ const k=[t.scope,t.day%2?'IMPAR':'PAR',c.role||'',c.post,c.slot||'',clean(personName(t.name||''))].join('|');
+ s.reportPositions??={};const old=s.reportPositions[k];
+ if(old&&old.id!==r.id&&old.month===s.month){delete s.reportPositions[k];return;}
+ s.reportPositions[k]={id:r.id,fullName:clean(r.name),month:s.month,day:t.day,hours:t.reportHours||t.hours||''};
+}
 function reportIdentity(s,t){
  const alias=clean(personName(t.name||'')),words=nameWords(alias),rows=(s.rows||[]).filter(r=>guideActive(r,t.day)&&r.parity!=='FORA');
  if(!alias)return null;
@@ -596,7 +633,7 @@ function reportIdentity(s,t){
  const saved=new Set(Object.entries(s.aliases||{}).filter(([k])=>scopes.some(turn=>k===turn+'|'+alias)).map(([,id])=>Number(id)));
  if(saved.size===1){const row=rows.find(r=>r.id===[...saved][0]);if(row)return row;}if(saved.size>1||words.length<2)return null;
  const direct=rows.filter(r=>words.every(w=>nameWords(r.name).includes(w)));
- if(direct.length===1)return direct[0];if(direct.length>1)return null;
+ if(direct.length===1)return direct[0];const contextMatch=contextualIdentity(s,t,rows);if(contextMatch)return contextMatch;if(direct.length>1)return null;
  const fuzzy=suggestedNames(rows,alias);if(fuzzy.length!==1)return null;
  const ref=s.referencePeople?.month===s.month?s.referencePeople.rows||[]:[],refMatch=suggestedNames(ref,alias);
  if(refMatch.length>1)return null;
@@ -613,7 +650,8 @@ function autoMatch(s,rows,item,p){
  const exact=r=>words.length&&words.every(w=>nameWords(r.name).includes(w));
  const direct=rows.filter(exact);
  const saved=rows.filter(r=>inScope(r)&&alias.includes(r.id));
- let found=full.length?full:direct.length===1?direct:saved.length===1&&(!direct.length||direct.some(r=>r.id===saved[0].id))?saved:direct;
+ const contextual=full.length?null:contextualIdentity(s,{...item,day:p.day,scope:p.scope||p.scopeTurns[0]},rows);
+ let found=full.length?full:direct.length===1?direct:contextual?[contextual]:saved.length===1&&(!direct.length||direct.some(r=>r.id===saved[0].id))?saved:direct;
 
  if(!found.length)return {match:null,candidates:suggestedNames(rows.filter(inScope),item.name)};
  const scoped=found.filter(inScope);
@@ -636,21 +674,21 @@ function autoApply(s,p,by,who,from,now,owner=false){
  // All named absences take precedence over repeated coverage/meal relief.
  for(const item of [...p.items].filter(x=>!placeholderName(x.name)).sort((a,b)=>(a.code==='P')-(b.code==='P'))){
   let {match:r,candidates}=autoMatch(s,rows,item,p);
-  if(!r&&item.code==='P'){const known=reportIdentity(s,{name:item.name,day,scope:p.scope});if(known){const existing=status(known);if(existing.code==='P'&&!review[known.id]){(s.audit??=[]).push({month:s.month,key:day+'-'+p.scope,id:known.id,by,time:now,action:'Presença já registrada em outro efetivo'});continue}if(p.scopeTurns.includes(turnForDay(known,day)))r=known;}}
+  if(!r&&item.code==='P'){const known=reportIdentity(s,{name:item.name,day,scope:p.scope,context:item.context,reportHours:item.hours});if(known){const existing=status(known);if(existing.code==='P'&&!review[known.id]){(s.audit??=[]).push({month:s.month,key:day+'-'+p.scope,id:known.id,by,time:now,action:'Presença já registrada em outro efetivo'});continue}if(p.scopeTurns.includes(turnForDay(known,day)))r=known;}}
   if(owner&&item.code==='P'&&!r){
    const full=clean(personName(item.name));
    const same=rows.filter(x=>clean(x.name)===full);
    if(nameWords(full).length>=2&&same.length===1)r=same[0];
   }
   if(!r&&['FN','FJ'].includes(item.code)){const words=nameWords(personName(item.name)),same=active.filter(x=>words.length>=2&&words.every(w=>nameWords(x.name).includes(w)));if(same.length===1&&!p.scopeTurns.includes(turnForDay(same[0],day))&&status(same[0]).code===item.code)continue;}
-   if(!r){note(item.name,candidates.length?'confirmar qual colaborador':'não identificado no turno');follow.push({kind:'identity',name:item.name,code:item.code,reportHours:item.hours,reportScale:item.scale,candidates:candidates.map(c=>c.id)});if(item.code!=='P')needsComplete=true;for(const c of candidates){if(item.code==='P'&&planned.has(c.id)&&planned.get(c.id)!=='P')continue;blocked.add(c.id);review[c.id]='Confirmar '+item.name}continue}
+   if(!r){note(item.name,candidates.length?'confirmar qual colaborador':'não identificado no turno');follow.push({kind:'identity',name:item.name,code:item.code,reportHours:item.hours,reportScale:item.scale,reportContext:item.context,candidates:candidates.map(c=>c.id)});if(item.code!=='P')needsComplete=true;for(const c of candidates){if(item.code==='P'&&planned.has(c.id)&&planned.get(c.id)!=='P')continue;blocked.add(c.id);review[c.id]='Confirmar '+item.name}continue}
   if(blocked.has(r.id)&&item.code==='P')continue;
   const old=planned.get(r.id);
   if(old&&old!==item.code){
    if(item.code==='P')continue;
    blocked.add(r.id);planned.delete(r.id);review[r.id]='Ocorrências divergentes';note(r.name,'ocorrências divergentes');follow.push({kind:'person',id:r.id,name:r.name,stage:'status'});continue;
   }
-  explicit.add(r.id);planned.set(r.id,item.code);const detail=details.get(r.id)||{};details.set(r.id,{hours:item.hours||detail.hours||'',scale:item.scale||detail.scale||'',identitySafe:nameWords(personName(item.name)).length>=2||detail.identitySafe===true});
+  explicit.add(r.id);planned.set(r.id,item.code);if(item.code==='P')learnReportPosition(s,{...item,day,scope:p.scope},r);const detail=details.get(r.id)||{};details.set(r.id,{hours:item.hours||detail.hours||'',scale:item.scale||detail.scale||'',identitySafe:nameWords(personName(item.name)).length>=2||detail.identitySafe===true});
  }
  const changed={},maps={},nominals={};
  for(const turn of p.scopeTurns){const k=keyOf(day,turn);maps[turn]={...(s.done[k]?.map||{})};nominals[turn]={...(s.done[k]?.nominal||{})}}
@@ -1018,9 +1056,35 @@ function guideSubmissionStatus(s,g,key){
  const left=coverage9(s,group.day).list.filter(r=>group.turns.includes(r.turn)&&r.why).length;
  return {open,left,complete:group.complete===true&&open===0&&left===0};
 }
+function reconcileNominal(s,g,t){
+ if(t.kind!=='identity'||t.code!=='P'||!['name','identity','prepare'].includes(t.stage)||!inReview(g,t)||s.closed?.[t.day])return false;
+ const r=reportIdentity(s,t);if(!r||t.id&&t.id!==r.id||t.candidates?.length&&!t.candidates.includes(r.id))return false;
+ const v=coverage9(s,t.day).list.find(x=>x.id===r.id),group=guideGroup(g,t);
+ if(!v||!group||v.why==='Dois turnos confirmados'||r.manual?.[t.day]&&v.code!=='P')return false;
+ const entries=Object.values(s.done||{}).filter(q=>q.day===t.day&&Object.hasOwn(q.map,r.id));
+ if(entries.length>1||entries.some(q=>q.nominal?.[r.id]&&q.nominal[r.id]!=='P'))return false;
+ if(v.code==='P'){
+  if(v.why&&v.why!=='Confirmar '+t.name)return false;
+  if(s.autoReview?.[t.day]?.[r.id]==='Confirmar '+t.name)delete s.autoReview[t.day][r.id];
+ }else if(!v.code||v.code==='FO'&&entries.length===1&&!entries[0].nominal?.[r.id]){
+  // Cross-team postings may describe coverage, not a transfer. Only act
+  // outside the registered shift when identity is exact and historical
+  // nominal position has proved this same worker (or group is management).
+  const inScope=group.turns.includes(turnForDay(r,t.day));
+  if(inScope){const copy={...t,id:r.id,candidates:[r.id]};if(!guideForRow(s,g,copy,r,'P'))return false}
+  else if((group.owner||contextualIdentity(s,t,s.rows.filter(x=>guideActive(x,t.day)&&x.parity!=='FORA'))?.id===r.id)&&v.code==='FO'&&entries.length===1&&nameWords(t.name).length>=2){
+   const e=entries[0];e.map[r.id]='P';e.nominal??={};e.nominal[r.id]='P';
+   e.summary=t.day+'/'+s.month.slice(5)+' • '+e.turn+'\nPresenças '+count(e.map,'P')+' • Faltas '+count(e.map,'FN')+' • Folgas '+count(e.map,'FO');
+   if(s.autoReview?.[t.day])delete s.autoReview[t.day][r.id];
+   (s.audit??=[]).push({month:s.month,key:t.day+'-'+e.turn,id:r.id,by:g.by,time:Date.now(),action:'FO inferida → P nominal',reason:'Efetivo da supervisão, sem alterar equipe'});
+  }else return false;
+ }else return false;
+ learnReportPosition(s,t,r);
+ return true;
+}
 function guidePrompt(s,g){
  const initial=g.tasks.length+g.deferred.length;
- const keep=t=>!reconciledIdentity(s,g,t);
+ const keep=t=>!(reconciledIdentity(s,g,t)||reconcileNominal(s,g,t));
  g.tasks=g.tasks.filter(keep);g.deferred=g.deferred.filter(keep);
  if(initial>g.tasks.length+g.deferred.length){g.resolved+=initial-g.tasks.length-g.deferred.length;guideIssueSync(s,g)}
  g.tasks.sort((a,b)=>Number(inReview(g,b))-Number(inReview(g,a)));
