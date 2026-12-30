@@ -189,3 +189,12 @@ test('importação mensal real no handler arquiva o mês anterior, carrega vínc
  let r=await call(month,[row(40,'ANA TESTE','MANHA','12X36','?')]);assert.equal(r.status,200);assert.equal(saved.month,month);assert.equal(saved.rows[0].parity,'PAR');assert.equal(saved.rows[0].mat,'111');assert.equal(saved.aliases['MANHA|ANA T'],40);assert.equal(saved.archives[prior].rows[0].days[0],'P');assert.equal(saved.rows[0].days[0],'');
  r=await call(future,[row(40,'ANA TESTE','MANHA','12X36','?')]);assert.equal(r.status,400);assert.equal(saved.month,month);assert.equal(saved.rows[0].id,40);assert.equal(saved.archives[prior].rows[0].days[0],'P');
 });
+
+test('RF inline, apoio genérico e encarregada não viram nomes inexistentes',()=>{
+ const block=s.slice(s.indexOf('const placeholderName='),s.indexOf('const occurrenceCode='));const ctx={clean:v=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toUpperCase()};vm.createContext(ctx);vm.runInContext(block+';globalThis.person=personName;globalThis.placeholder=placeholderName;',ctx);
+ assert.equal(ctx.person('Evandro Silva RF18:00'),'EVANDRO SILVA');assert.equal(ctx.person('Patricia. RF 18:00'),'PATRICIA');assert.equal(ctx.person('Bruna Souza RF AS'),'BRUNA SOUZA');assert.equal(ctx.person('Apoio - Andreia da Fonseca'),'ANDREIA DA FONSECA');assert.equal(ctx.person('Ana Paula Encarregada'),'ANA PAULA');assert.equal(ctx.placeholder('Apoio casal TPS1'),true);assert.equal(ctx.placeholder('Apoio dos banheiristas'),true);assert.equal(ctx.placeholder('Ana Paula'),false);
+});
+
+test('fila antiga não cobra situação de colaborador excluído ou antes da admissão',()=>{
+ const a={...row(1,'ANA TESTE'),exitDay:1},b={...row(2,'MARIA TESTE'),start:29},s=state([a,b]);const {g}=guide(s,[task(1,a.name,'person','prepare'),task(2,b.name,'person','prepare')]);api.guidePrompt(s,g);assert.equal(g.tasks.length,0);assert.deepEqual(s.done,{});
+});
