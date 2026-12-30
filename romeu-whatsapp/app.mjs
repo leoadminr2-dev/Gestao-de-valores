@@ -723,7 +723,6 @@ function autoApply(s,p,by,who,from,now,owner=false){
   const date=s.month+'-'+String(day).padStart(2,'0');
   if(!next&&/^20\d{2}-\d{2}-\d{2}$/.test(r.vacationThrough||'')&&date<=r.vacationThrough&&!prior)next='FE';
   if(!next&&p.complete&&!needsComplete){
-   if(isFiveTwo(r)&&(p.scope==='NOITE'||!owner&&s.people?.[who]&&!morningRole(s.people[who],p.scope,false)))continue;
    if(!guideScheduled(r)||r.missing||guidePriorProtected(s,r,day))continue;
    if(clean(r.scale)==='12X36'&&r.parity!==p.parity)next='FO';
    else if(prior==='FN'||prior==='FO')next=prior;
@@ -819,6 +818,7 @@ function treatmentRow(group,r,day,turn){
  if(isFiveTwo(r)&&typeof group.morning5x2==='boolean')return group.morning5x2;
  return group.turns.includes(turn||turnForDay(r,day));
 }
+function waitingFiveTwo(s,group,r,day,turn){return !!(r&&isFiveTwo(r)&&group.morning5x2&&!group.turns.includes(turn)&&!s.done?.[day+'-'+turn]&&!s.autoReview?.[day]?.[r.id]);}
 function guideRowAllowed(group,r,day){return group.turns.includes(turnForDay(r,day))||group.morning5x2===true&&isFiveTwo(r)}
 
 function guideAdd(g,t,front=false){
@@ -878,7 +878,7 @@ function guideAddRemaining(s,g,group){
  const cov=coverage9(s,group.day);
  const waiting=new Set([...g.tasks,...g.deferred].filter(x=>x.day===group.day&&x.scope===group.scope&&x.kind==='identity').flatMap(x=>x.candidates||[]));
  for(const r of cov.list.filter(v=>v.why&&(treatmentRow(group,s.rows.find(x=>x.id===v.id),group.day,v.turn)||v.turn==='SEM TURNO'&&group.owner&&group.turns.includes(s.rows.find(x=>x.id===v.id)?.turn)))){
-  const row=s.rows.find(x=>x.id===r.id);if(!guideActive(row,group.day)||waiting.has(r.id))continue;
+  const row=s.rows.find(x=>x.id===r.id);if(!guideActive(row,group.day)||waiting.has(r.id)||waitingFiveTwo(s,group,row,group.day,r.turn))continue;
   guideAdd(g,{kind:'person',day:group.day,scope:group.scope,id:r.id,name:row.name,stage:'prepare'});
  }
 }
@@ -888,7 +888,7 @@ function guideFill(s,g,group){
  if(openIdentity)return false;
  for(const v of coverage9(s,group.day).list){
   const r=s.rows.find(x=>x.id===v.id);
-  if(!treatmentRow(group,r,group.day,v.turn)||!group.turns.includes(v.turn)||clean(r.scale)==='12X36'&&!dayParity(s,group.day)||!guideActive(r,group.day)||!guideScheduled(r)||r.parity==='FORA'||r.missing||s.autoReview?.[group.day]?.[r.id]||v.code||guidePriorProtected(s,r,group.day))continue;
+  if(!group.turns.includes(v.turn)||clean(r.scale)==='12X36'&&!dayParity(s,group.day)||!guideActive(r,group.day)||!guideScheduled(r)||r.parity==='FORA'||r.missing||s.autoReview?.[group.day]?.[r.id]||v.code||guidePriorProtected(s,r,group.day))continue;
   const code=clean(r.scale)==='12X36'&&r.parity!==dayParity(s,group.day)?'FO':'P';
   guideForRow(s,g,{day:group.day,scope:group.scope,kind:'person'},r,code,v);
  }
@@ -1080,7 +1080,7 @@ function guideSubmissionStatus(s,g,key){
  if(!group)return {open:0,left:0,complete:false};
  const all=Object.values(s.guides||{}).filter(x=>x.month===s.month).flatMap(x=>[...(x.tasks||[]),...(x.deferred||[])]);
  const open=all.filter(t=>t.day===group.day&&t.scope===group.scope).length;
- const left=coverage9(s,group.day).list.filter(r=>treatmentRow(group,s.rows.find(x=>x.id===r.id),group.day,r.turn)&&r.why).length;
+ const left=coverage9(s,group.day).list.filter(r=>treatmentRow(group,s.rows.find(x=>x.id===r.id),group.day,r.turn)&&!waitingFiveTwo(s,group,s.rows.find(x=>x.id===r.id),group.day,r.turn)&&r.why).length;
  return {open,left,complete:group.complete===true&&open===0&&left===0};
 }
 function autoAddExactReference(s,g,t){
@@ -1575,7 +1575,7 @@ function deadlineCoverage(s,day,clock=local()){
  const raw=dayCoverage(s,day),date=s.month+'-'+String(day).padStart(2,'0'),today=clock.slice(0,10),hour=+clock.slice(11,13);
  const roster=new Map((s.rows||[]).map(r=>[String(r.id),r])),groups={};
  const list=raw.list.map(x=>{
-  const r=roster.get(String(x.id)),turn=r&&isFiveTwo(r,day)?'MANHA':x.turn,limit=turn==='NOITE'||turn==='SEM TURNO'?23:14,scopes=turn==='NOITE'?['NOITE']:turn==='SEM TURNO'?[]:[turn,'DIA'];
+  const r=roster.get(String(x.id)),turn=x.turn,limit=turn==='NOITE'||turn==='SEM TURNO'?23:14,scopes=turn==='NOITE'?['NOITE']:turn==='SEM TURNO'?[]:[turn,'DIA'];
   const received=scopes.some(t=>s.done?.[day+'-'+t])||Object.values(s.pending||{}).some(p=>scopes.some(t=>p.key===day+'-'+t))||Object.values(s.guides||{}).some(g=>g.month===s.month&&Object.values(g.groups||{}).some(v=>Object.hasOwn(v,'parity')&&Number(v.day)===day&&scopes.includes(v.scope)))||Object.values(s.issues||{}).some(x=>x.month===s.month&&Number(x.proposal?.day??x.day)===day&&scopes.includes(x.proposal?.turn||x.scope));
   const waiting=!!x.why&&!s.closed?.[day]&&(date>today||date===today&&hour<limit&&!received);
   const g=groups[x.turn]??={total:0,ok:0,left:0,waiting:0};g.total++;if(waiting)g.waiting++;else if(x.why)g.left++;else g.ok++;
