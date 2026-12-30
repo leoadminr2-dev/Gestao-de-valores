@@ -126,3 +126,22 @@ test('parser preserva supervisor, liderança, códigos e posição no posto',()=
  assert.equal(p.items.find(x=>x.name==='PEDRO LIMA').context.post,'E2RF1/E2RM1');assert.equal(p.items.find(x=>x.name==='PEDRO LIMA').context.slot,'2');
  assert.equal(p.items.find(x=>x.name==='ANTONIO CARLOS').context.role,'PATIO');
 });
+test('SRA exato prevalece sobre nome parcial de colaboradora em férias e inclui somente a pessoa certa',()=>{
+ const s=state([row(1,'MARIA CLAUDIA DA SILVA','MANHA')]);s.rows[0].days[27]='FE';s.referencePeople={month:s.month,rows:[{name:'MARIA DA SILVA',mat:'100000',job:'ASG',scale:'12X36',turn:'MANHA',admitted:'2026-12-20',active:true}]};
+ const t=task(1,'MARIA SILVA','identity','name','P');t.candidates=[];t.reportContext={post:'E3RF2/E3RM2',role:'BANHEIRO',slot:'1'};
+ const {g}=guide(s,[t]);api.guidePrompt(s,g);assert.equal(s.rows.length,2);assert.equal(s.rows[0].days[27],'FE');assert.equal(s.rows[1].name,'MARIA DA SILVA');assert.equal(s.done['28-MANHA'].map[s.rows[1].id],'P');assert.equal(g.tasks.length,0)
+});
+test('pendência de situação já resolvida em outra fila não volta a ser perguntada',()=>{
+ const s=state([row(1,'ANA SOUZA')]);s.done['28-MANHA']={day:28,turn:'MANHA',map:{1:'FE'}};const {g}=guide(s,[task(1,'ANA SOUZA','person','status')]);api.guidePrompt(s,g);assert.equal(g.tasks.length,0);assert.equal(s.done['28-MANHA'].map[1],'FE')
+});
+test('plantão 12x36 reconhecido por sequência de presença/falta e folga, sem pergunta',()=>{
+ const r=row(1,'MARCELO SILVA','NOITE','12X36','');for(let d=18;d<=27;d++)r.days[d-1]=d%2?'FO':'P';
+ const s=state([r]),t=task(1,'MARCELO SILVA','person','prepare');t.scope='NOITE';const {g}=guide(s,[t],{scope:'NOITE',turns:['NOITE'],complete:true});api.guidePrompt(s,g);
+ assert.equal(r.parity,'PAR');assert.equal(s.done['28-NOITE'].map[1],'P');assert.equal(g.tasks.length,0)
+});
+test('escala de cadastro SRA preenche plantão completo sem perguntar',()=>{
+ const r=row(1,'BEATRIZ ALVES','NOITE','','');const s=state([r]);s.referencePeople={month:s.month,rows:[{name:r.name,scale:'5X2',active:true}]};const t=task(1,r.name,'person','prepare');t.scope='NOITE';const {g}=guide(s,[t],{scope:'NOITE',turns:['NOITE'],complete:true});api.guidePrompt(s,g);assert.equal(r.scale,'5X2');assert.equal(s.done['28-NOITE'].map[1],'P');assert.equal(g.tasks.length,0);
+});
+test('ferias confirmadas pelo SRA da data continuam, sem inventar data de retorno',()=>{
+ const r=row(1,'MARIA SILVA','NOITE','6X1','');r.days[26]='FE';const s=state([r]);s.referencePeople={month:s.month,statusDate:'2026-12-28',rows:[{name:r.name,status:'FERIAS',active:false}]};const t=task(1,r.name,'person','prepare');t.scope='NOITE';const {g}=guide(s,[t],{scope:'NOITE',turns:['NOITE'],complete:true});api.guidePrompt(s,g);assert.equal(s.done['28-NOITE'].map[1],'FE');assert.equal(g.tasks.length,0);assert.equal(r.vacationThrough,undefined)
+});
