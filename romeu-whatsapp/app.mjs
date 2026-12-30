@@ -498,8 +498,8 @@ function supervisorReports(txt,role){
  return blocks.filter(b=>b.lines.some(x=>/INFORMATIVO\s+OPERACIONAL|EFETIVO\s+OPERACIONAL|TURNO\s+(?:MANHA|TARDE|NOITE|MADRUGADA|DIURNO|NOTURNO)/.test(clean(x))));
 }
 const reportedHours=v=>{const m=clean(v).match(/\b([01]?\d|2[0-3])(?::([0-5]\d))?\s*(?:HS?|HORAS?)?\s*(?:AS|A|ATE|[-–])\s*([01]?\d|2[0-3])(?::([0-5]\d))?\s*(?:HS?|HORAS?)?\b/);return m?m[1].padStart(2,'0')+':'+(m[2]||'00')+'–'+m[3].padStart(2,'0')+':'+(m[4]||'00'):''};
-const placeholderName=v=>/^(?:EM CONTRATACAO|A CONTRATAR|AGUARDANDO CONTRATACAO|VAGA(?: EM ABERTO)?|SEM COLABORADOR|SEM FUNCIONARIO|SEM EFETIVO|POSTO VAGO|NAO PREENCHIDO|NAO DEFINIDO|A DEFINIR)$/i.test(clean(v));
-const personName=v=>clean(v).replace(/^(?:SUPERVISOR(?:A)?|ENCARREGAD[OA])\s*:?\s+/,'').trim();
+const placeholderName=v=>/^(?:EM CONTRATACAO|A CONTRATAR|AGUARDANDO CONTRATACAO|VAGA(?: EM ABERTO)?|SEM COLABORADOR|SEM FUNCIONARIO|SEM EFETIVO|POSTO VAGO|NAO PREENCHIDO|NAO DEFINIDO|A DEFINIR|APOIO CASAL TPS\s*1|APOIO DOS BANHEIRISTAS|APOIO DA SUPERVISAO)$/i.test(clean(v));
+const personName=v=>clean(v).replace(/^(?:SUPERVISOR(?:A)?|ENCARREGAD[OA])\s*:?\s+/,'').replace(/^APOIO\s*[-–:]\s*/,'').replace(/\s+RF\s*(?:AS\s*)?(?:(?:[01]?\d|2[0-3])(?::[0-5]\d)?\s*(?:H(?:S|ORAS?)?)?)?[.,;:]*$/,'').replace(/\s+ENCARREGAD[OA]$/,'').replace(/[.,;:]+$/,'').trim();
 const occurrenceCode=x=>/^FALTA/.test(x)?'FN':/^FOLGA/.test(x)?'FO':/^ATEST/.test(x)?'FJ':/^SUSP/.test(x)?'SUS':'P';
 function parseReport(s,b,role,owner){
  const text=b.lines.join('\n'), t=clean(text),dates=[...t.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g)];
@@ -517,7 +517,7 @@ function parseReport(s,b,role,owner){
  assert(owner||assigned&&(assigned==='DIA'?scopeTurns.every(x=>x!=='NOITE'):scopeTurns.includes(assigned)),'Este turno não está no seu cadastro.');
  let cat='',roster=false,lead=false,totals={},items=[],notes=[],post='',section='';
  function add(code,val,summary=false,context={}){
-  const sourceCode=code;let info=clean(val); const medical=code==='FN'||code==='FJ'?info.match(/(?:\s+|\s*[-–:]\s*|\s*\(\s*)(?:ATM|ATESTADO(?: MEDICO)?)\s*\)?[.,;:]*$/):null;if(medical){code='FJ';info=info.slice(0,medical.index).trim()}
+  const sourceCode=code;let info=clean(val);if(/\bENCARREGAD[OA]\s*$/.test(info))context={...context,role:'ENCARREGADO'}; const medical=code==='FN'||code==='FJ'?info.match(/(?:\s+|\s*[-–:]\s*|\s*\(\s*)(?:ATM|ATESTADO(?: MEDICO)?)\s*\)?[.,;:]*$/):null;if(medical){code='FJ';info=info.slice(0,medical.index).trim()}
    const hours=reportedHours(info),scale=info.match(/\b(12\s*[X×]\s*36|5\s*[X×]\s*2|6\s*[X×]\s*[12])\b/)?.[1]?.replace(/[\s×]/g,x=>x==='×'?'X':'')||'';
   let value=personName(info.replace(/^[^A-Z]+/,'')).replace(/\([^)]*\)/g,' ').replace(/\s+(?:ESCALA\s*:?)?\s*(?:12\s*[X×]\s*36|5\s*[X×]\s*2|6\s*[X×]\s*[12])\s*$/,'').replace(/\s*[-–]\s*\d.*$/,'').replace(/\s+\d{1,2}(?::\d{2})?\s*H(?:S|ORAS?)?.*$/,'').replace(/[.,;:]+$/,'').replace(/\s+/g,' ').trim();
   if(!value||placeholderName(value)||/^(?:NENHUM[A]?|ZERO|SEM FALTAS|SEM FOLGAS|RF\b|APOIO DA SUPERVISAO|LIDERANCAS?\b)/.test(value)||!/[A-Z]/.test(value))return;
@@ -542,7 +542,7 @@ function parseReport(s,b,role,owner){
    add(cat,line,true);continue
   }
   const supervisor=line.match(/^(?:SUPERVISOR(?:A)?|SUPERVISAO)\s*[:.]\s*(.+)$/);
-  if(supervisor){roster=true;add('P',supervisor[1],false,{role:'SUPERVISOR',post:'SUPERVISAO'});continue}
+  if(supervisor){roster=true;for(const name of supervisor[1].split(/\s+SUPERVISOR(?:A)?\s*[:.]\s*/))add('P',name,false,{role:'SUPERVISOR',post:'SUPERVISAO'});continue}
   if(roster&&lead){const leadName=line.match(/^(PIER(?: SUL)?|DOMESTIC[OA]|PUBLIC[OA]|PATIO|SAGUAO|INTERNACIONAL)\s*:\s*(.+)$/);if(leadName){add('P',leadName[2],false,{role:'ENCARREGADO',post:leadName[1]});continue}if(/^RF\b|^_+$/.test(line))continue;lead=false}
   if(roster){const person=line.match(/^(\d+)\s*[.)●-]\s*(.*)$/);if(person){add('P',person[2],false,{role:section,post,slot:person[1]});continue}
    if(/^RF\b|^RENDICAO\b|^OBS\b|^APOIO\b|^_+$/.test(line))continue;
@@ -1164,8 +1164,8 @@ function knownPersonSituation(s,g,t){
  let sc=clean(r.scale),parity=r.parity;
  if(!sc&&ref?.active&&['12X36','5X2','6X1','6X2'].includes(ref.scale))sc=ref.scale;
  if(sc==='12X36'&&!['PAR','IMPAR'].includes(parity)){
-  const worked=[],off=[];for(let d=Math.max(1,t.day-12);d<t.day;d++){const c=codeAt(d);if(['P','FN','FJ','SUS'].includes(c))worked.push(d%2);if(c==='FO')off.push(d%2)}
-  if(worked.length>=3&&off.length>=3&&new Set(worked).size===1&&new Set(off).size===1&&worked[0]!==off[0])parity=worked[0]?'IMPAR':'PAR';
+  const worked=[],off=[];for(let d=Math.max(1,t.day-12);d<t.day;d++){const c=codeAt(d),label=dayParity(s,d);if(!label)continue;if(['P','FN','FJ','SUS'].includes(c))worked.push(label);if(c==='FO')off.push(label)}
+  if(worked.length>=3&&off.length>=3&&new Set(worked).size===1&&new Set(off).size===1&&worked[0]!==off[0])parity=worked[0];
  }
  if(!['5X2','6X1','6X2'].includes(sc)&&!(sc==='12X36'&&['PAR','IMPAR'].includes(parity)&&dayParity(s,t.day)))return false;
  if(sc===r.scale&&parity===r.parity)return false;
@@ -1174,7 +1174,7 @@ function knownPersonSituation(s,g,t){
 }
 function guidePrompt(s,g){
  const initial=g.tasks.length+g.deferred.length;
- const keep=t=>{if(t.kind==='person'&&inReview(g,t)){const v=coverage9(s,t.day).list.find(x=>x.id===t.id);if(v?.code&&!v.why)return false;}return !(reconciledIdentity(s,g,t)||reconcileNominal(s,g,t)||autoAddExactReference(s,g,t)||knownPersonSituation(s,g,t));};
+ const keep=t=>{if(t.kind==='person'){const r=s.rows.find(x=>x.id===t.id);if(r&&!guideActive(r,t.day))return false;if(inReview(g,t)){const v=coverage9(s,t.day).list.find(x=>x.id===t.id);if(v?.code&&!v.why)return false;}}return !(reconciledIdentity(s,g,t)||reconcileNominal(s,g,t)||autoAddExactReference(s,g,t)||knownPersonSituation(s,g,t));};
  g.tasks=g.tasks.filter(keep);g.deferred=g.deferred.filter(keep);
  if(initial>g.tasks.length+g.deferred.length){g.resolved+=initial-g.tasks.length-g.deferred.length;guideIssueSync(s,g)}
  g.tasks.sort((a,b)=>Number(inReview(g,b))-Number(inReview(g,a)));
@@ -1672,7 +1672,7 @@ function revise(s,p,by){
 // The site and WhatsApp share exactly the same guided queue. Neither channel may discard unresolved items.
 function caseTreatmentCounts(s,g,group){
  const counts={PAR:0,IMPAR:0,'5X2':0,OUTROS:0},seen=new Set();
- for(const t of [...g.tasks,...g.deferred])if(t.day===group.day&&t.scope===group.scope){const r=s.rows.find(r=>r.id===t.id)||reportIdentity(s,t);const k=r?treatmentClass(r,group.day):group.day%2?'IMPAR':'PAR';counts[k]++;if(r)seen.add(r.id)}
+ for(const t of [...g.tasks,...g.deferred])if(t.day===group.day&&t.scope===group.scope){const r=s.rows.find(r=>r.id===t.id)||reportIdentity(s,t);const k=r?treatmentClass(r,group.day):dayParity(s,group.day)||'OUTROS';counts[k]++;if(r)seen.add(r.id)}
  for(const v of coverage9(s,group.day).list){const r=s.rows.find(r=>r.id===v.id);if(v.why&&r&&!seen.has(r.id)&&treatmentRow(group,r,group.day,v.turn))counts[treatmentClass(r,group.day)]++;}
  return counts;
 }
