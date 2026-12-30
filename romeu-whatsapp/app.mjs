@@ -594,6 +594,12 @@ function removeAutoMember(v,id){delete v.map[id];if(v.nominal)delete v.nominal[i
 // A daily P/FO/FN is a single attendance record, regardless of where it was repeated.
 // Scope is still required before writing into a different roster; an already identical
 // occurrence elsewhere must not be counted twice or lead to a needless question.
+function exactReference(s,name){
+ const words=nameWords(personName(name||'')).join(' ');if(!words.includes(' '))return null;
+ const ref=(s.referencePeople?.month===s.month?s.referencePeople.rows||[]:[]).filter(p=>nameWords(p.name).join(' ')===words);
+ return ref.length===1&&ref[0].active===true?ref[0]:null;
+}
+function rowForReference(rows,profile){return rows.filter(r=>clean(r.name)===clean(profile.name)||r.mat&&profile.mat&&clean(r.mat)===clean(profile.mat))}
 function contextualIdentity(s,t,rows){
  const name=clean(personName(t.name||'')),words=nameWords(name),c=t.context||t.reportContext||{},parity=t.day%2?'IMPAR':'PAR';
  const same=r=>words.length>=2&&words.every(w=>nameWords(r.name).includes(w));
@@ -627,6 +633,7 @@ function learnReportPosition(s,t,r){
 function reportIdentity(s,t){
  const alias=clean(personName(t.name||'')),words=nameWords(alias),rows=(s.rows||[]).filter(r=>guideActive(r,t.day)&&r.parity!=='FORA');
  if(!alias)return null;
+ const refExact=exactReference(s,alias);if(refExact){const linked=rowForReference(rows,refExact);return linked.length===1?linked[0]:null;}
  const exact=rows.filter(r=>clean(r.name)===alias);
  if(exact.length===1)return exact[0];if(exact.length>1)return null;
  const scopes=[t.scope,...(t.scope==='DIA'?['MANHA','TARDE']:t.scope==='MANHA'||t.scope==='TARDE'?['DIA']:[])];
@@ -643,6 +650,7 @@ function reportIdentity(s,t){
 function autoMatch(s,rows,item,p){
  const words=nameWords(personName(item.name)),inScope=r=>p.scopeTurns.includes(turnForDay(r,p.day)),key=clean(item.name);
  const scopes=new Set([...p.scopeTurns,...(p.scopeTurns.some(x=>x!=='NOITE')?['DIA']:[])]);
+ const refExact=exactReference(s,item.name);if(refExact){const linked=rowForReference(rows,refExact);if(linked.length!==1)return {match:null,candidates:[]};return {match:inScope(linked[0])?linked[0]:null,candidates:inScope(linked[0])?linked:[]};}
  const alias=Object.entries(s.aliases||{}).filter(([k])=>[...scopes].some(scope=>k===scope+'|'+key)).map(([,id])=>+id);
  // Exact full names outrank remembered abbreviations. A saved alias is scoped
  // to the authorized shift and cannot capture another employee in another shift.
@@ -1056,6 +1064,20 @@ function guideSubmissionStatus(s,g,key){
  const left=coverage9(s,group.day).list.filter(r=>group.turns.includes(r.turn)&&r.why).length;
  return {open,left,complete:group.complete===true&&open===0&&left===0};
 }
+function autoAddExactReference(s,g,t){
+ if(t.kind!=='identity'||t.code!=='P'||!inReview(g,t)||!t.reportContext?.post||s.closed?.[t.day])return false;
+ const group=guideGroup(g,t),ref=exactReference(s,t.name);
+ if(!group||!ref||!ref.mat||!ref.job||!ref.admitted||ref.admitted>s.month+'-'+String(t.day).padStart(2,'0')||!group.turns.includes(ref.turn)||!['12X36','5X2','6X1','6X2'].includes(ref.scale))return false;
+ if(rowForReference(s.rows,ref).length||Object.keys(s.closed||{}).some(x=>+x>=t.day))return false;
+ const alias=t.scope+'|'+clean(personName(t.name)),id=Math.max(19,...s.rows.map(r=>r.id))+1;
+ if(s.aliases?.[alias]||id>392)return false;
+ const r={id,mat:ref.mat,name:ref.name,job:ref.job,scale:ref.scale,turn:ref.turn,parity:ref.scale==='12X36'?'?':'',start:t.day,added:true,days:Array(31).fill('')};
+ s.rows.push(r);
+ if(!guideForRow(s,g,{...t,id,candidates:[id]},r,'P')){s.rows.pop();return false;}
+ s.aliases??={};s.aliases[alias]=id;s.version=Date.now();learnReportPosition(s,t,r);
+ (s.audit??=[]).push({month:s.month,key:t.day+'-'+ref.turn,id,by:g.by,time:Date.now(),action:'Inclusão nominal pelo SRA',reason:'Nome completo, função e turno encontrados no SRA; presença explícita'});
+ return true;
+}
 function reconcileNominal(s,g,t){
  if(t.kind!=='identity'||t.code!=='P'||!['name','identity','prepare'].includes(t.stage)||!inReview(g,t)||s.closed?.[t.day])return false;
  const r=reportIdentity(s,t);if(!r||t.id&&t.id!==r.id||t.candidates?.length&&!t.candidates.includes(r.id))return false;
@@ -1082,9 +1104,33 @@ function reconcileNominal(s,g,t){
  learnReportPosition(s,t,r);
  return true;
 }
+function knownPersonSituation(s,g,t){
+ if(t.kind!=='person'||!inReview(g,t)||s.closed?.[t.day])return false;
+ const r=s.rows.find(x=>x.id===t.id),grp=guideGroup(g,t),v=r&&coverage9(s,t.day).list.find(x=>x.id===r.id);
+ if(!r||!grp||!guideActive(r,t.day)||!grp.turns.includes(turnForDay(r,t.day))||!v||v.code||r.missing||s.autoReview?.[t.day]?.[r.id]||!grp.complete)return false;
+ const unresolved=[...g.tasks,...g.deferred].some(x=>x.day===t.day&&x.scope===t.scope&&x.kind==='identity'&&x.code!=='P');if(unresolved)return false;
+ const base=s.referencePeople?.month===s.month?s.referencePeople:null,profile=base?.rows?.filter(x=>clean(x.name)===clean(r.name)||r.mat&&x.mat&&clean(x.mat)===clean(r.mat))||[];
+ const ref=profile.length===1?profile[0]:null;
+ const codeAt=d=>r.manual?.[d]?.code||Object.values(s.done||{}).find(q=>q.day===d&&Object.hasOwn(q.map,r.id))?.map[r.id]||r.days[d-1]||'';
+ if(guidePriorProtected(s,r,t.day)){
+  const prev=codeAt(t.day-1),date=s.month+'-'+String(t.day).padStart(2,'0');
+  if(base?.statusDate===date&&ref&&!ref.active&&(prev==='FE'&&ref.status==='FERIAS'||['IN','INSS'].includes(prev)&&ref.status==='AFASTADO'))return guideForRow(s,g,t,r,prev);
+  return false;
+ }
+ let sc=clean(r.scale),parity=r.parity;
+ if(!sc&&ref?.active&&['12X36','5X2','6X1','6X2'].includes(ref.scale))sc=ref.scale;
+ if(sc==='12X36'&&!['PAR','IMPAR'].includes(parity)){
+  const worked=[],off=[];for(let d=Math.max(1,t.day-12);d<t.day;d++){const c=codeAt(d);if(['P','FN','FJ','SUS'].includes(c))worked.push(d%2);if(c==='FO')off.push(d%2)}
+  if(worked.length>=3&&off.length>=3&&new Set(worked).size===1&&new Set(off).size===1&&worked[0]!==off[0])parity=worked[0]?'IMPAR':'PAR';
+ }
+ if(!['5X2','6X1','6X2'].includes(sc)&&!(sc==='12X36'&&['PAR','IMPAR'].includes(parity)))return false;
+ if(sc===r.scale&&parity===r.parity)return false;
+ if(sc!==r.scale||parity!==r.parity){guideRecordSchedule(s,g,{...t,scale:sc,parity},r);(s.audit??=[]).push({month:s.month,key:t.day+'-'+r.turn,id:r.id,by:g.by,time:Date.now(),action:'Escala/plantão confirmado por SRA e histórico'});}
+ return guideForRow(s,g,t,r,sc==='12X36'&&parity!==(t.day%2?'IMPAR':'PAR')?'FO':'P');
+}
 function guidePrompt(s,g){
  const initial=g.tasks.length+g.deferred.length;
- const keep=t=>!(reconciledIdentity(s,g,t)||reconcileNominal(s,g,t));
+ const keep=t=>{if(t.kind==='person'&&inReview(g,t)){const v=coverage9(s,t.day).list.find(x=>x.id===t.id);if(v?.code&&!v.why)return false;}return !(reconciledIdentity(s,g,t)||reconcileNominal(s,g,t)||autoAddExactReference(s,g,t)||knownPersonSituation(s,g,t));};
  g.tasks=g.tasks.filter(keep);g.deferred=g.deferred.filter(keep);
  if(initial>g.tasks.length+g.deferred.length){g.resolved+=initial-g.tasks.length-g.deferred.length;guideIssueSync(s,g)}
  g.tasks.sort((a,b)=>Number(inReview(g,b))-Number(inReview(g,a)));
