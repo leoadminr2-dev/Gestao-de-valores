@@ -1285,6 +1285,36 @@ function revise(s,p,by){
  ;(s.audit??=[]).push({month:s.month,id:p.id,key:p.key,time:Date.now(),by,action:'FN → FJ'})
 }
 // Follow-up after a received report; never infer attendance from a reminder.
+// The site and WhatsApp share exactly the same guided queue. Neither channel may discard unresolved items.
+function panelGuideCases(s,who,role){
+ return Object.entries(s.guides||{}).filter(([id,g])=>g.month===s.month&&(role==='COORDENACAO'||id===who)).flatMap(([id,g])=>Object.entries(g.groups||{}).filter(([key,group])=>!s.closed?.[group.day]).map(([key,group])=>({id,key,day:group.day,scope:group.scope,by:s.people?.[id]?.name||g.by,status:guideSubmissionStatus(s,g,key)}))).filter(x=>!x.status.complete);
+}
+function panelGuideView(s,g,key,answer){
+ const spec=guideFormSpec(s,g),t=g.tasks?.[0],current=t&&t.day+'|'+t.scope===key;
+ const status=guideSubmissionStatus(s,g,key);
+ return {text:answer,options:current&&spec?spec.options:[],binding:current&&spec?spec.binding:null,stage:current?t.stage:null,status};
+}
+function panelGuideAction(s,b,who,role,actor){
+ assert(s.month===b.month&&!s.roll,'Mês alterado. Atualize o painel.');
+ const g=s.guides?.[b.id],group=g?.groups?.[b.key];
+ assert(g&&g.month===s.month&&group&&!s.closed?.[group.day]&&(role==='COORDENACAO'||b.id===who&&s.people[who]&&group.turns.every(t=>guideScope(s.people[who],false).includes(t))),'Conferência indisponível ou fora do seu turno.');
+ const inGroup=t=>t.day===group.day&&t.scope===group.scope;
+ let reply;
+ if(b.op==='guideOpen'){
+  g.reviewKeys=[b.key];g.tasks.push(...g.deferred.filter(inGroup));g.deferred=g.deferred.filter(t=>!inGroup(t));
+  if(!g.tasks.some(inGroup)){if(!group.complete)guideAdd(g,{kind:'complete',day:group.day,scope:group.scope});else guideAddRemaining(s,g,group)}
+  reply=guidePrompt(s,g);
+ }else{
+  const t=g.tasks?.[0],spec=guideFormSpec(s,g);
+  assert(t&&inGroup(t)&&spec&&spec.binding===b.binding,'Pergunta mudou. Abra novamente antes de responder.');
+  const input=clean(b.answer||'');
+  assert(input.length<=120&&(spec.options.some(([v])=>v===input)||t.stage==='name'&&/^NOME\s*:\s*\S/.test(input)||t.stage==='hoursChoice'&&/^HORARIO\s*:\s*\S/.test(input)),'Escolha uma opção válida.');
+  const prior=g.by,priorAudit=(s.audit||[]).length;
+  try{g.by=actor;reply=guideAnswer(s,g,input,0,false);}finally{g.by=prior;}
+  for(const a of (s.audit||[]).slice(priorAudit)){a.by=actor;a.actorRole=role;a.actorId=who||'gestao';a.reason=String(a.reason||'').replace('pelo WhatsApp','pelo site');}
+ }
+ return {guide:panelGuideView(s,g,b.key,reply)};
+}
 function guideReminder(s,who,g,admin,now,hour){
  if(g.month!==s.month||!/^\d{8,16}$/.test(g.from||'')||hash(g.from)!==who)return null;
  const role=s.people[who];
@@ -1321,9 +1351,9 @@ function gigRuntime(pool,admin){
  const roleFor=(s,rec)=>!rec||rec.owner?'COORDENACAO':userRole(s,rec.who);
  const personFor=(s,rec)=>!rec||rec.owner?'Leonardo Moreira':(s.panelPeople?.[rec.who]?.name||s.people[rec.who]?.name||'Contato autorizado');
  const permissions={
- COORDENACAO:['read','import','storeModel','getModel','add','alias','reviewShift','dismiss','restrict','correct','register','remove','panelRegister','panelRemove','panelRole','excludeEmployee','restoreEmployee','edit','mark','closeDay','unlockDay','profile','reopen'],
- SUPERVISAO:['read','alias','reviewShift','dismiss','correct','edit','mark','profile'],
- ENCARREGADO:['read','reviewShift','dismiss','mark'],
+ COORDENACAO:['read','guideOpen','guideReply','import','storeModel','getModel','add','alias','reviewShift','dismiss','restrict','correct','register','remove','panelRegister','panelRemove','panelRole','excludeEmployee','restoreEmployee','edit','mark','closeDay','unlockDay','profile','reopen'],
+ SUPERVISAO:['read','guideOpen','guideReply','alias','reviewShift','dismiss','correct','edit','mark','profile'],
+ ENCARREGADO:['read','guideOpen','guideReply','reviewShift','dismiss','mark'],
  VISITANTE:[]
  };
  const sessionRecord=(s,token)=>/^[a-f0-9]{64}$/.test(token||'')?s.sessions[hash(token)]:null;
@@ -1498,6 +1528,7 @@ function gigRuntime(pool,admin){
      const session=true,role=roleFor(s,rec),actor=personFor(s,rec),allowed=permissions[role]||[];
      assert(allowed.includes(b.op),'Seu perfil não permite esta operação. Procure a Coordenação.');
      const auditStart=(s.audit||[]).length;
+    if(['guideOpen','guideReply'].includes(b.op))return panelGuideAction(s,b,rec?.who||null,role,actor);
     if(['import','storeModel','getModel'].includes(b.op)){
      await c.query('CREATE TABLE IF NOT EXISTS romeu_gig_models (month text PRIMARY KEY, data text NOT NULL)')
      if(b.op==='getModel'){
@@ -1558,7 +1589,7 @@ function gigRuntime(pool,admin){
      ;(s.audit??=[]).push({month:s.month,key:p.key,by:'Gestão',time:Date.now(),action:'Turno conferido',ids:b.ids,assignment:b.assignment})
      delete s.issues[b.id];delete s.pending[hash(x.from)]
     }
-    if(b.op==='dismiss')delete s.issues[b.id]
+    if(b.op==='dismiss'){assert(!s.issues[b.id]?.guided,'Resolva as questões pelo formulário; não é possível descartar uma pendência ativa.');delete s.issues[b.id]}
     if(b.op==='restrict'){assert(!b.value||Object.keys(s.people).length,'Cadastre as lideranças primeiro.');s.restrict=!!b.value;s.pending={}}
     if(b.op==='correct')revise(s,b,actor)
     if(b.op==='register'){
@@ -1617,6 +1648,7 @@ function gigRuntime(pool,admin){
        if(b.op==='closeDay'){
         assert(!coverage.left&&coverage.total>0,'Ainda há pessoas sem tratativa válida.')
         assert(!Object.values(s.pending).some(x=>x.day===day||x.key?.startsWith(day+'-'))&&!Object.values(s.issues).some(x=>x.month===s.month&&(x.proposal?.day===day||x.guided&&x.day===day&&x.guidedOpen))&&!Object.values(s.guides||{}).some(g=>g.month===s.month&&[...g.tasks,...g.deferred].some(t=>t.day===day)),'Há informativos ou confirmações pendentes.')
+        assert(!Object.values(s.guides||{}).some(g=>g.month===s.month&&Object.keys(g.groups||{}).some(k=>g.groups[k].day===day&&!guideSubmissionStatus(s,g,k).complete)),'Há conferências do efetivo ainda em aberto.');
         assert(!coverage.list.some(x=>x.turn==='SEM TURNO'),'Confira os cadastros sem turno.')
         assert(turns.every(t=>s.done[day+'-'+t]||b.checked?.includes(t)),'Valide os três turnos.');assert(b.reviewed===true,'Confirme a revisão de todos os turnos.')
         s.closed[day]={time,snapshot:coverage,by:actor,role}
@@ -1667,7 +1699,7 @@ function gigRuntime(pool,admin){
     let view=Object.hasOwn(s.archives,b.view)?s.archives[b.view]:s
     const selected=view===s?s.month:b.view
     const revisions=selected&&view===s?Object.fromEntries(Array.from({length:31},(_,i)=>[i+1,revision9(s,i+1)])):{}
-    return {session,profile:{name:actor,role,permissions:allowed},revisions,closed:view.closed||{},autoReview:view.autoReview||{},aliases:s.aliases,issues:s.issues,restrict:s.restrict,roll:s.roll,model:!!view.model,audit:(s.audit||[]).filter(x=>x.action&&x.month===selected),month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,panelPeople:role==='COORDENACAO'?s.panelPeople:{},done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
+    return {session,guideCases:view===s?panelGuideCases(s,rec?.who||null,role):[],profile:{name:actor,role,permissions:allowed},revisions,closed:view.closed||{},autoReview:view.autoReview||{},aliases:s.aliases,issues:s.issues,restrict:s.restrict,roll:s.roll,model:!!view.model,audit:(s.audit||[]).filter(x=>x.action&&x.month===selected),month:s.month,months:Object.keys(s.archives),rows:view.rows||[],people:s.people,panelPeople:role==='COORDENACAO'?s.panelPeople:{},done:view.done,pending:view===s?Object.values(s.pending).map(v=>v.key):[]}
    }))
   }catch(e){return respond({error:e.message.startsWith('GIG ')?e.message.slice(4):'Operação indisponível. Tente novamente.'},400)}
  }
