@@ -154,3 +154,10 @@ test('informativo noturno não cria P inferida para 5x2, mas preserva presença 
  const s=state([row(1,'MARIA SILVA','NOITE','5X2','')]);const p={day:28,scope:'NOITE',scopeTurns:['NOITE'],parity:'PAR',items:[],complete:true,notes:[]};api.autoApply(s,p,'Gestão','actor','test-sender',1,true);assert.equal(s.done['28-NOITE']?.map?.[1],undefined);
  p.items=[{code:'P',name:'MARIA SILVA'}];api.autoApply(s,p,'Gestão','actor','test-sender',2,true);assert.equal(s.done['28-NOITE'].map[1],'P');
 });
+test('plantão oposto não é pendência: FO derivada sem criar informativo ou alterar registro nominal',()=>{
+ const r=row(1,'ANA SILVA','NOITE','12X36','IMPAR'),s=state([r]);let v=api.coverage9(s,30).list[0];assert.equal(v.code,'FO');assert.equal(v.why,'');assert.equal(v.derived,true);assert.equal(Object.keys(s.done).length,0);
+ s.done['30-NOITE']={day:30,turn:'NOITE',map:{1:'P'},nominal:{1:'P'}};v=api.coverage9(s,30).list[0];assert.equal(v.code,'P');assert.equal(v.derived,false);
+});
+test('virada 31/12 para 01/01 respeita plantão informado, sem assumir outro ímpar',()=>{
+ const s=state([row(1,'ANA SILVA','NOITE','12X36','IMPAR')]);s.month='2027-01';assert.equal(api.coverage9(s,1).list[0].code,'');s.plantaoCalendar={1:'PAR'};assert.equal(api.coverage9(s,1).list[0].code,'FO');
+});
