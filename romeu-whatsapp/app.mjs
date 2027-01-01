@@ -2147,7 +2147,7 @@ function gigRuntime(pool,admin){
      let out=[]
      for(const [id,g] of Object.entries(s.guides||{})){
       if(!canRoute(s.freqChannels?.[id]))continue;
-       const p=guideReminder(s,id,g,admin,Date.now(),hour);
+      const p=guideReminder(s,id,g,admin,Date.now(),hour);
       if(!p)continue;
       g.reminder={at:p.at,count:p.count,status:'reserved'};
       out.push({...p,guided:true,route:s.freqChannels?.[id]||null});
@@ -2155,7 +2155,7 @@ function gigRuntime(pool,admin){
      if(hour<14)return out.length?out:null
      for(let [id,p] of Object.entries(s.notify)){
       if(!canRoute(s.freqChannels?.[id]))continue;
-       if(Date.now()-p.last>23*3600000||(!p.owner&&!s.people[id])||(p.owner&&!admin(p.from)))continue
+      if(Date.now()-p.last>23*3600000||(!p.owner&&!s.people[id])||(p.owner&&!admin(p.from)))continue
       const scope=operationalScope(s.people[id]),deadline=p.owner?22:scope==='DIA'?14:23,ts=physicalTurns(scope);
       if(out.some(q=>q.id===id)||hour<deadline||p.date===day||(!p.owner&&(!scope||!shiftOnDuty(scope,hour)||s.closed?.[+day.slice(-2)]||ts.every(turn=>s.done[+day.slice(-2)+'-'+turn]))))continue
       p.date=day;out.push({id,from:p.from,route:s.freqChannels?.[id]||null,body:p.owner?daily(s,+day.slice(-2)):'Galeão • Informativo '+shiftLabel(scope)+' pendente ou incompleto. Encaminhe o efetivo do período.'})
@@ -2180,9 +2180,9 @@ function gigRuntime(pool,admin){
  }
  return {shiftAnswer,query:query9,guide:txt=>guideText(clean(txt))||plainPerson(clean(txt)),tick,message,api,
   form:(from,answer)=>tx(s=>{const g=s.guides?.[hash(from)];return g?.lastReply?.text===String(answer).slice(0,4000)?guideFormPayload(s,g,answer):null}),
-  sent:(id,from,result)=>tx(s=>{let v=s.seen[hash(id)],g=from?s.guides?.[hash(from)]:null;if(v){v.sent=true;if(g&&g.lastReply?.text===String(v.reply).slice(0,4000))g.lastDispatch={at:Date.now(),status:result?.providerId?'accepted':'uncertain',providerId:result?.providerId||null};delete v.reply}return true}),
+  sent:(id,from,result)=>tx(s=>{let v=s.seen[hash(id)],g=from?s.guides?.[hash(from)]:null;if(v){v.sent=true;v.delivery={status:result?.providerId?'accepted':'uncertain',providerId:result?.providerId||null,at:Date.now()};if(g&&g.lastReply?.text===String(v.reply).slice(0,4000))g.lastDispatch={at:Date.now(),status:result?.providerId?'accepted':'uncertain',providerId:result?.providerId||null};delete v.reply}return true}),
   deliveryBlocked:(id,from,channel,stamp)=>tx(s=>{const v=s.seen[hash(id)];if(!v||v.sent||v.delivery?.status==='blocked')return null;v.delivery={status:'blocked',code:131030,channel,at:Date.now()};const route=s.freqChannels?.[hash(from)];if(route?.channel===channel&&route.stamp<=stamp)route.blocked=true;(s.audit??=[]).push({month:s.month,action:'Devolutiva WhatsApp bloqueada',reason:'Meta 131030 — destinatário não permitido neste remetente',channel,time:Date.now()});return true}),
-  receipt:r=>tx(s=>{if(!r?.id||!['delivered','read','failed'].includes(r.status))return null;let changed=false;for(const g of Object.values(s.guides||{}))for(const item of [g.lastDispatch,g.reminder])if(item?.providerId===r.id){if(item.status==='read'||item.status==='delivered'&&r.status==='failed')continue;item.status=r.status;item.receiptAt=Date.now();changed=true;}return changed?true:null})
+  receipt:r=>tx(s=>{if(!r?.id||!['delivered','read','failed'].includes(r.status))return null;let changed=false;for(const v of Object.values(s.seen||{})){const item=v.delivery;if(item?.providerId!==r.id||item.status==='read'||item.status==='delivered'&&r.status==='failed'||item.status===r.status)continue;item.status=r.status;item.receiptAt=Date.now();if(r.status==='failed'){const code=Number(r.errors?.[0]?.code);item.code=Number.isSafeInteger(code)?code:null;}changed=true;}for(const g of Object.values(s.guides||{}))for(const item of [g.lastDispatch,g.reminder])if(item?.providerId===r.id){if(item.status==='read'||item.status==='delivered'&&r.status==='failed')continue;item.status=r.status;item.receiptAt=Date.now();changed=true;}return changed?true:null})
  }
 }
 return gigRuntime})();
