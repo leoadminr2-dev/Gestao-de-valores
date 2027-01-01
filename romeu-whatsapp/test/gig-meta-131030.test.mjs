@@ -27,7 +27,11 @@ function harness(){
   const raw=JSON.stringify({object:'whatsapp_business_account',entry:[{id:sender===official?waba:'legacy-waba',changes:[{value:{metadata:{phone_number_id:sender},messages:[{id,from:phone,timestamp,type:'text',text:{body}}]}}]}]});
   return handler(new Request('http://localhost/webhook',{method:'POST',body:raw,headers:{'x-hub-signature-256':'sha256='+createHmac('sha256',env.META_APP_SECRET).update(raw).digest('hex')}}));
  }
- return {get state(){return state},attempts,receive,setMode(m){mode=m}};
+ async function receipt(status,errors){
+  const raw=JSON.stringify({object:'whatsapp_business_account',entry:[{id:waba,changes:[{value:{metadata:{phone_number_id:official},statuses:[{id:'mock-provider-id',status,errors}]}}]}]});
+  return handler(new Request('http://localhost/webhook',{method:'POST',body:raw,headers:{'x-hub-signature-256':'sha256='+createHmac('sha256',env.META_APP_SECRET).update(raw).digest('hex')}}));
+ }
+ return {get state(){return state},attempts,receive,receipt,setMode(m){mode=m}};
 }
 test('131030 is acknowledged as blocked, audited without sending again or changing attendance',async()=>{
  const h=harness(),before=structuredClone({rows:h.state.rows,archives:h.state.archives});
@@ -50,4 +54,19 @@ test('temporary errors still signal retry and do not mark sent',async()=>{
 test('outbound disabled does not make network request',async()=>{
  const result=await sendToMeta({...env,OUTBOUND_ENABLED:'false'},phone,'test','id',()=>{throw Error('network not allowed')});
  assert.equal(result.skipped,'disabled');
+});
+
+test('provider acceptance is not delivery; signed receipts establish delivered and read',async()=>{
+ const h=harness();h.setMode('success');await h.receive('receipt-1',official,'RESUMO GIG');
+ const get=()=>h.state.seen[hash('receipt-1')].delivery;
+ assert.equal(get().status,'accepted');
+ assert.equal((await h.receipt('delivered')).status,200);assert.equal(get().status,'delivered');
+ await h.receipt('read');assert.equal(get().status,'read');
+ await h.receipt('failed',[{code:131030}]);assert.equal(get().status,'read');
+});
+test('failed receipt is kept as a failed delivery, not a successful delivery',async()=>{
+ const h=harness();h.setMode('success');await h.receive('receipt-fail',official,'RESUMO GIG');
+ await h.receipt('failed',[{code:131030}]);
+ assert.equal(h.state.seen[hash('receipt-fail')].delivery.status,'failed');
+ assert.equal(h.state.seen[hash('receipt-fail')].delivery.code,131030);
 });
