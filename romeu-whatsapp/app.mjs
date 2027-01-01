@@ -413,7 +413,7 @@ export async function sendToMeta(env,to,body,messageId,fetcher=fetch){
       method:'POST',headers:{authorization:'Bearer '+env.META_ACCESS_TOKEN,'content-type':'application/json'},
       body:JSON.stringify({messaging_product:'whatsapp',to,...(messageId?{context:{message_id:messageId}}:{}),...(typeof body==='object'&&body?.interactive?{type:'interactive',interactive:body.interactive}:{type:'text',text:{preview_url:false,body:String(body).slice(0,3500)}})}),signal:abort.signal});
     const data=typeof response.json==='function'?await response.json().catch(()=>({})):{};
-    if(!response.ok){const code=Number(data?.error?.code);throw Error('Meta rejected reply: HTTP '+response.status+(Number.isSafeInteger(code)?' / code '+code:''));}
+    if(!response.ok){const code=Number(data?.error?.code);const error=Error('Meta rejected reply: HTTP '+response.status+(Number.isSafeInteger(code)?' / code '+code:''));error.metaCode=Number.isSafeInteger(code)?code:null;throw error;}
     const providerId=String(data?.messages?.[0]?.id||'');
     return {sent:true,providerId:providerId.length>512?'':providerId};
   }finally{clearTimeout(timer);}
@@ -1737,8 +1737,7 @@ function guideReminder(s,who,g,admin,now,hour){
   const group=guideGroup(g,t);
   if(!group||s.closed?.[t.day]||!group.turns.every(x=>scopes.includes(x)))continue;
   const date=s.month+'-'+String(t.day).padStart(2,'0'),today=local().slice(0,10),limit=group.turns.every(x=>x==='NOITE')?23:14;
-  const received=Object.hasOwn(group,'parity')||group.turns.some(turn=>s.done?.[t.day+'-'+turn]);
-  if(date>today||date===today&&hour<limit&&!received)continue;
+  if(date>today||date===today&&hour<limit)continue;
   if(t.kind==='person'&&t.id){
    if(isFiveTwo(s.rows.find(r=>r.id===t.id))&&role.turn!=='MANHA')continue;
    if(!coverage.has(t.day))coverage.set(t.day,coverage9(s,t.day));
@@ -1803,7 +1802,7 @@ function gigRuntime(pool,admin){
    let known=!!role;if(!role)role={name:'WhatsApp • '+from.slice(-4)}
     const coordinator=panelAllowed(s,who)&&userRole(s,who)==='COORDENACAO',coordQuery=coordinator&&(query9(t)||/^RESUMO GIG(?: \d{1,2}\/\d{1,2}(?:\/\d{4})?)?$/.test(t));
     if(channel==='official'&&(!known||userRole(s,who)==='VISITANTE')&&!(t==='PAINEL GIG'&&panelAllowed(s,who)&&userRole(s,who)!=='VISITANTE')&&!coordQuery)return null;
-   if(s.seen[mid])return s.seen[mid].sent?'':s.seen[mid].reply;
+   if(s.seen[mid])return s.seen[mid].sent||s.seen[mid].delivery?.status==='blocked'?'':s.seen[mid].reply;
     if((known||panelAllowed(s,who))&&Number.isFinite(stamp)&&stamp*1000<=now+60000&&stamp*1000>now-23*3600000){
       s.freqChannels??={};
       if(!s.freqChannels[who]||stamp>=s.freqChannels[who].stamp)s.freqChannels[who]={channel,stamp};
@@ -2141,20 +2140,22 @@ function gigRuntime(pool,admin){
    }))
   }catch(e){return respond({error:e.message.startsWith('GIG ')?e.message.slice(4):'Operação indisponível. Tente novamente.'},400)}
  }
- async function tick(send){
+ async function tick(send,canRoute=()=>true){
     const day=local().slice(0,10),hour=+local().slice(11,13)
     let queue=await tx(s=>{
      if(!s.month||s.roll||s.month!==day.slice(0,7))return null
      let out=[]
      for(const [id,g] of Object.entries(s.guides||{})){
-      const p=guideReminder(s,id,g,admin,Date.now(),hour);
+      if(!canRoute(s.freqChannels?.[id]))continue;
+       const p=guideReminder(s,id,g,admin,Date.now(),hour);
       if(!p)continue;
       g.reminder={at:p.at,count:p.count,status:'reserved'};
       out.push({...p,guided:true,route:s.freqChannels?.[id]||null});
      }
      if(hour<14)return out.length?out:null
      for(let [id,p] of Object.entries(s.notify)){
-      if(Date.now()-p.last>23*3600000||(!p.owner&&!s.people[id])||(p.owner&&!admin(p.from)))continue
+      if(!canRoute(s.freqChannels?.[id]))continue;
+       if(Date.now()-p.last>23*3600000||(!p.owner&&!s.people[id])||(p.owner&&!admin(p.from)))continue
       const scope=operationalScope(s.people[id]),deadline=p.owner?22:scope==='DIA'?14:23,ts=physicalTurns(scope);
       if(out.some(q=>q.id===id)||hour<deadline||p.date===day||(!p.owner&&(!scope||!shiftOnDuty(scope,hour)||s.closed?.[+day.slice(-2)]||ts.every(turn=>s.done[+day.slice(-2)+'-'+turn]))))continue
       p.date=day;out.push({id,from:p.from,route:s.freqChannels?.[id]||null,body:p.owner?daily(s,+day.slice(-2)):'Galeão • Informativo '+shiftLabel(scope)+' pendente ou incompleto. Encaminhe o efetivo do período.'})
@@ -2180,6 +2181,7 @@ function gigRuntime(pool,admin){
  return {shiftAnswer,query:query9,guide:txt=>guideText(clean(txt))||plainPerson(clean(txt)),tick,message,api,
   form:(from,answer)=>tx(s=>{const g=s.guides?.[hash(from)];return g?.lastReply?.text===String(answer).slice(0,4000)?guideFormPayload(s,g,answer):null}),
   sent:(id,from,result)=>tx(s=>{let v=s.seen[hash(id)],g=from?s.guides?.[hash(from)]:null;if(v){v.sent=true;if(g&&g.lastReply?.text===String(v.reply).slice(0,4000))g.lastDispatch={at:Date.now(),status:result?.providerId?'accepted':'uncertain',providerId:result?.providerId||null};delete v.reply}return true}),
+  deliveryBlocked:(id,from,channel,stamp)=>tx(s=>{const v=s.seen[hash(id)];if(!v||v.sent||v.delivery?.status==='blocked')return null;v.delivery={status:'blocked',code:131030,channel,at:Date.now()};const route=s.freqChannels?.[hash(from)];if(route?.channel===channel&&route.stamp<=stamp)route.blocked=true;(s.audit??=[]).push({month:s.month,action:'Devolutiva WhatsApp bloqueada',reason:'Meta 131030 — destinatário não permitido neste remetente',channel,time:Date.now()});return true}),
   receipt:r=>tx(s=>{if(!r?.id||!['delivered','read','failed'].includes(r.status))return null;let changed=false;for(const g of Object.values(s.guides||{}))for(const item of [g.lastDispatch,g.reminder])if(item?.providerId===r.id){if(item.status==='read'||item.status==='delivered'&&r.status==='failed')continue;item.status=r.status;item.receiptAt=Date.now();changed=true;}return changed?true:null})
  }
 }
@@ -2854,9 +2856,15 @@ async function gigFrequencyProcess(gig,env,send,from,m,req,channel){
  if(answer!==null||req.report||req.form){
    if(answer){
      const form=await gig.form(from,answer);
-     const result=await send(env,from,form||answer,m.id);
-     if(result?.skipped)throw Error('Outbound disabled');
-     await gig.sent(m.id,from,result);
+     try{
+      const result=await send(env,from,form||answer,m.id);
+      if(result?.skipped)throw Error('Outbound disabled');
+      await gig.sent(m.id,from,result);
+     }catch(error){
+      if(error?.metaCode!==131030)throw error;
+      await gig.deliveryBlocked(m.id,from,channel,Number(m.timestamp)||0);
+      console.warn('GIG frequency delivery blocked: Meta 131030; channel='+channel+'; use a registered sender and a new conversation');
+     }
    }
    return true;
  }
@@ -2867,13 +2875,15 @@ export function createHandler(env,{store,send=sendToMeta,transcribe=transcribeAu
   const gig=store?.gigPool?gigRuntime(store.gigPool,phone=>env.GIG_ADMIN?phone===env.GIG_ADMIN:allowed.size===1&&allowed.has(phone)):null;
   const allowed=new Set((env.AUTHORIZED_NUMBERS||'').split(',').map(n=>n.replace(/\D/g,'')).filter(Boolean));
   const ready=()=>!!(env.META_VERIFY_TOKEN&&env.META_APP_SECRET&&env.META_ACCESS_TOKEN&&env.META_PHONE_NUMBER_ID&&env.DATABASE_URL&&allowed.size);
+  const reminderRoute=route=>!route?.blocked&&(route?.channel==='official'?gigFreqOfficialMode(env)==='live'&&gigFreqFresh(route.stamp):gigFreqOfficialMode(env)!=='live');
   if(gig&&env.OUTBOUND_ENABLED==='true'&&ready())setInterval(()=>gig.tick((to,body,route)=>{
+    if(!reminderRoute(route))return {skipped:'unavailable_route'};
     if(route?.channel==='official'){
       if(gigFreqOfficialMode(env)!=='live'||!gigFreqFresh(route.stamp))return {skipped:'official_window_closed'};
       return send(gigFreqOfficialEnv(env),to,body,undefined);
     }
     return send(env,to,body,undefined);
-  }).catch(()=>console.warn('GIG alert unavailable')),300000).unref()
+  },reminderRoute).catch(()=>console.warn('GIG alert unavailable')),300000).unref()
   return async function handle(request){
     const url=new URL(request.url);
     if(url.pathname==='/premiacao-gig'||url.pathname==='/premiacao-gig/')return gigWebHandler(request,store?.gigPool,env);
