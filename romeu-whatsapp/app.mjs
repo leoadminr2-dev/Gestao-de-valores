@@ -1820,6 +1820,7 @@ function gigRuntime(pool,admin){
  const roles=['COORDENACAO','SUPERVISAO','ENCARREGADO','VISITANTE'];
  const userRole=(s,who)=>s.panelPeople?.[who]?.role||s.people[who]?.role||'ENCARREGADO';
  const roleFor=(s,rec)=>!rec||rec.owner?'COORDENACAO':userRole(s,rec.who);
+ const forwardingActor=rec=>hash('gig-site-coordination-forward|'+(rec&&!rec.owner?rec.who:'owner'));
  const personFor=(s,rec)=>!rec||rec.owner?'Leonardo Moreira':(s.panelPeople?.[rec.who]?.name||s.people[rec.who]?.name||'Contato autorizado');
  const permissions={
  COORDENACAO:['read','panelInvite','panelCodeCreate','panelRevoke','submitReport','guideOpen','guideReply','import','storeReference','storeModel','getModel','add','alias','reviewShift','dismiss','restrict','correct','register','remove','panelRegister','panelRemove','panelRole','excludeEmployee','restoreEmployee','edit','mark','closeDay','unlockDay','profile','reopen'],
@@ -2033,7 +2034,7 @@ function gigRuntime(pool,admin){
      if(b.op==='panelLogout'){if(rec)delete s.sessions[hash(token)];return {ok:true};}
      if(b.op==='panelCheck'){const ok=sessionAllowed(s,rec);return {ok,...(ok?{role:roleFor(s,rec),name:personFor(s,rec),maxAge:renewDevice(rec)}:{})};}
      if(token!==null)assert(sessionAllowed(s,rec),'Acesso expirado ou revogado. Solicite novo link individual à Coordenação.');
-     const session=true,role=roleFor(s,rec),actor=personFor(s,rec),deviceRestricted=!!(rec?.device&&!rec.owner&&role!=='COORDENACAO'),allowed=(permissions[role]||[]).filter(op=>(op!=='submitReport'||!!(rec&&!rec.owner&&s.people[rec.who]))&&(!deviceRestricted||['read','submitReport','guideOpen','guideReply'].includes(op)));
+     const session=true,role=roleFor(s,rec),actor=personFor(s,rec),deviceRestricted=!!(rec?.device&&!rec.owner&&role!=='COORDENACAO'),allowed=(permissions[role]||[]).filter(op=>(op!=='submitReport'||role==='COORDENACAO'||!!(rec&&!rec.owner&&s.people[rec.who]))&&(!deviceRestricted||['read','submitReport','guideOpen','guideReply'].includes(op)));
      assert(allowed.includes(b.op),'Seu perfil não permite esta operação. Procure a Coordenação.');
      const auditStart=(s.audit||[]).length;
     if(b.op==='panelInvite'){
@@ -2065,13 +2066,15 @@ function gigRuntime(pool,admin){
      (s.audit??=[]).push({month:s.month,key:'Acesso',action:'Aparelho desvinculado',reason:personFor(s,{who:b.id}),by:actor,time:Date.now()});
     }
     if(b.op==='submitReport'){
-     assert(rec&&!rec.owner&&s.people[rec.who]&&userRole(s,rec.who)!=='VISITANTE','Acesso individual de liderança necessário.');
+     const forwardedByCoord=role==='COORDENACAO';
+     assert(forwardedByCoord||rec&&!rec.owner&&s.people[rec.who]&&userRole(s,rec.who)!=='VISITANTE','Acesso individual de liderança necessário.');
+     if(forwardedByCoord)assert(['DIA','NOITE'].includes(b.scope),'Selecione o plantão diurno ou noturno do informativo.');
      assert(s.month&&!s.roll&&b.month===s.month,'Confira o mês aberto.');
      assert(typeof b.text==='string'&&b.text.trim().length>=20&&b.text.length<=32000,'Cole o informativo completo (até 32 mil caracteres).');
      assert(typeof b.requestId==='string'&&/^[a-f0-9-]{36}$/.test(b.requestId),'Identificador de envio inválido.');
-     const who=rec.who,leader=s.people[who],now=Date.now(),stamp=Math.floor(now/1000);
-     const mid=hash('panel-report|'+who+'|'+b.requestId),fingerprint=hash(b.text.trim());
-     const previous=s.seen[mid];if(previous){assert(previous.fingerprint===fingerprint,'Envio alterado. Inicie um novo envio.');const g=s.guides?.[who];assert(g?.groups?.[previous.key],'Conferência indisponível.');return {submission:{case:{id:who,key:previous.key,day:g.groups[previous.key].day,scope:g.groups[previous.key].scope},counts:previous.counts,guide:panelGuideView(s,g,previous.key,'Este envio já foi recebido. Abra a pergunta atual na central.'),duplicate:true}};}
+     const who=forwardedByCoord?forwardingActor(rec):rec.who,leader=forwardedByCoord?{name:'Coordenação • '+actor,turn:b.scope==='NOITE'?'NOITE':'MANHA',role:'SUPERVISAO'}:s.people[who],now=Date.now(),stamp=Math.floor(now/1000);
+     const mid=hash('panel-report|'+who+'|'+b.requestId),fingerprint=hash((forwardedByCoord?b.scope+'|':'')+b.text.trim());
+     const previous=s.seen[mid];if(previous){assert(previous.fingerprint===fingerprint,'Envio alterado. Inicie um novo envio.');const previousId=previous.caseId||who,g=s.guides?.[previousId];assert(g?.groups?.[previous.key],'Conferência indisponível.');return {submission:{case:{id:previousId,key:previous.key,day:g.groups[previous.key].day,scope:g.groups[previous.key].scope},counts:previous.counts,guide:panelGuideView(s,g,previous.key,'Este envio já foi recebido. Abra a pergunta atual na central.'),duplicate:true}};}
      const reports=supervisorReports(b.text,leader);
      assert(reports.length,'Envie o informativo com data e efetivo.');
      const window=operationalScope(leader);
@@ -2081,6 +2084,7 @@ function gigRuntime(pool,admin){
       assert(explicit.every(label=>window==='NOITE'?/NOITE|MADRUGADA|NOTURNO/.test(label):/MANHA|TARDE|DIURNO/.test(label)),'Este turno não está no seu cadastro.');
       const forwarded=reportedSupervisor(x.sender);
       assert(!forwarded||forwarded===window,'Este turno não está no seu cadastro.');
+      if(forwardedByCoord){const leaders=x.lines.map(clean).filter(l=>/^\W*(?:SUPERVISOR(?:A)?|SUPERVISAO)\s*:/.test(l)).map(reportedSupervisor).filter(Boolean);assert(leaders.every(v=>v===window),'O plantão selecionado diverge da supervisão informada.');}
      }
      const parsed=reports.map(x=>parseReport(s,x,leader,false)),groups=new Map();
      for(const p of parsed){const key=p.day+'|'+p.scope,old=groups.get(key);if(old){old.items.push(...p.items);old.complete||=p.complete;old.hasSummary||=p.hasSummary;old.notes.push(...p.notes)}else groups.set(key,p)}
@@ -2088,6 +2092,13 @@ function gigRuntime(pool,admin){
      const [key,p]=[...groups.entries()][0];
      assert(p.scopeTurns.every(t=>guideScope(leader,false).includes(t)),'Este turno não está no seu cadastro.');
      if(!p.hasSummary&&!p.notes.length&&s.guides?.[who]?.groups?.[key]?.complete)p.complete=true;
+     // Forwarding from coordination is recorded as that coordinator, never as
+     // the supervisor named in the forwarded text. Exact existing reports from
+     // any sender are returned for review rather than applied twice.
+     if(forwardedByCoord){
+      const match=Object.entries(s.guides||{}).find(([,g])=>g.month===s.month&&g.groups?.[key]?.reportDigest===reportDigest(p));
+      if(match){const [id,g]=match,counts=guideSubmissionStatus(s,g,key).counts;s.seen[mid]={fingerprint,key,caseId:id,counts,exp:now+86400000};return {submission:{case:{id,key,day:p.day,scope:p.scope},counts,guide:panelGuideView(s,g,key,'Este efetivo já foi recebido. Consulte a conferência sem duplicar.'),duplicate:true}};}
+     }
      const prior=s.guides?.[who],priorGroup=prior?.groups?.[key];
      if(priorGroup?.reportSource==='whatsapp'&&priorGroup.reportDigest===reportDigest(p)){
       const counts=guideSubmissionStatus(s,prior,key).counts;s.seen[mid]={fingerprint,key,counts,exp:now+86400000};
@@ -2099,7 +2110,7 @@ function gigRuntime(pool,admin){
      g.tasks.push(...g.deferred.filter(t=>t.day+'|'+t.scope===key));g.deferred=g.deferred.filter(t=>t.day+'|'+t.scope!==key);
      const reply=guidePrompt(s,g);
      for(const t of p.scopeTurns){const d=s.done[p.day+'-'+t];if(d?.actor===who&&d.time===now)d.source='site'}
-     for(const entry of (s.audit||[]).slice(auditStart)){entry.by=actor;entry.actorRole=role;entry.actorId=who;entry.source='site'}
+     for(const entry of (s.audit||[]).slice(auditStart)){entry.by=actor;entry.actorRole=role;entry.actorId=who;entry.source='site';if(forwardedByCoord)entry.forwardedByCoord=true}
      s.seen[mid]={fingerprint,key,counts:result.counts,exp:now+86400000};
      // Web submissions never call the WhatsApp send API or change routing.
      return {submission:{case:{id:who,key,day:p.day,scope:p.scope},counts:result.counts,guide:panelGuideView(s,g,key,reply),duplicate:false}};
@@ -2301,8 +2312,8 @@ function gigRuntime(pool,admin){
     let view=Object.hasOwn(s.archives,b.view)?s.archives[b.view]:s
     const selected=view===s?s.month:b.view
     const revisions=selected&&view===s?Object.fromEntries(Array.from({length:31},(_,i)=>[i+1,revision9(s,i+1)])):{}
-    const ownName=rec&&!rec.owner&&s.people[rec.who]?.name,ownUnique=ownName&&Object.values(s.people).filter(p=>clean(p.name)===clean(ownName)).length===1;
-    const myReceipts=ownName?(s.audit||[]).filter(x=>x.month===selected&&x.action==='Informativo automático'&&/^\d{1,2}-(?:DIA|MANHA|TARDE|NOITE)$/.test(x.key||'')&&(x.actorId===rec.who||!x.actorId&&ownUnique&&clean(x.by)===clean(ownName))).map(x=>{const [d,scope]=x.key.split('-'),key=d+'|'+scope,g=view.guides?.[rec.who];const group=g?.groups?.[key];return {day:+d,scope,time:x.time,source:x.source==='site'?'Site':'WhatsApp',case:group&&!view.closed?.[d]?{id:rec.who,key,day:+d,scope,status:guideSubmissionStatus({...view,month:selected},g,key)}:null,closed:!!view.closed?.[d]}}):[];
+    const ownActor=role==='COORDENACAO'?forwardingActor(rec):rec?.who,personalActor=rec&&!rec.owner&&s.people[rec.who]?rec.who:null,ownName=role==='COORDENACAO'?actor:rec&&!rec.owner&&s.people[rec.who]?.name,ownUnique=role!=='COORDENACAO'&&ownName&&Object.values(s.people).filter(p=>clean(p.name)===clean(ownName)).length===1;
+    const myReceipts=ownName?(s.audit||[]).filter(x=>x.month===selected&&x.action==='Informativo automático'&&/^\d{1,2}-(?:DIA|MANHA|TARDE|NOITE)$/.test(x.key||'')&&(x.actorId===ownActor||personalActor&&x.actorId===personalActor||!x.actorId&&ownUnique&&clean(x.by)===clean(ownName))).map(x=>{const [d,scope]=x.key.split('-'),key=d+'|'+scope,id=x.actorId||ownActor,g=view.guides?.[id];const group=g?.groups?.[key];return {day:+d,scope,time:x.time,source:x.source==='site'?'Site':'WhatsApp',case:group&&!view.closed?.[d]?{id,key,day:+d,scope,status:guideSubmissionStatus({...view,month:selected},g,key)}:null,closed:!!view.closed?.[d]}}):[];
     // New individual app sessions only receive their own authorized roster.
     // Preserve the legacy panel and the complete management view unchanged.
     const ownLeader=deviceRestricted?s.people[rec.who]:null,scope=deviceRestricted&&ownLeader?guideScope(ownLeader,false):[];
