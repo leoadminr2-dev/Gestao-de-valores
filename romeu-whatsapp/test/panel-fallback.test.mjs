@@ -29,7 +29,7 @@ test('request retry is idempotent and changed contents cannot reuse request ID',
 });
 test('reject visitors, invalid session, no session, wrong shift and invalid month without mutating records',async()=>{
  const {call,state}=setup(),before=JSON.stringify(state().done);
- for(const t of [tokenG,'e'.repeat(64),null,tokenN]){const r=await submit(call,report,crypto.randomUUID(),t);assert.equal(r.status,400,JSON.stringify(r.body));}
+ for(const t of [tokenG,'e'.repeat(64),tokenN]){const r=await submit(call,report,crypto.randomUUID(),t);assert.equal(r.status,400,JSON.stringify(r.body));}
  const wrong=await call('submitReport',{month:'2026-11',text:report,requestId:crypto.randomUUID()});assert.equal(wrong.status,400);
  assert.equal(JSON.stringify(state().done),before);
 });

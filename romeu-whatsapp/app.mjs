@@ -455,6 +455,32 @@ function reportedSupervisor(name){
  const n=clean(name).replace(/[^A-Z]+/g,' ').trim();
  return /\bVICTOR SILVA\b/.test(n)?'DIA':authority(n);
 }
+// Infer only from operational headings and known leadership, never employee hours or the current clock.
+function reportScopeEvidence(s,blocks){
+ const evidence=new Set();
+ const add=v=>{if(v==='NOITE')evidence.add('NOITE');else if(['DIA','MANHA','TARDE'].includes(v))evidence.add('DIA')};
+ const named=value=>{
+  const n=clean(value).replace(/[^A-Z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
+  if(!n)return;
+  const registered=Object.values(s.people||{}).filter(r=>r?.name&&clean(r.name).replace(/[^A-Z0-9 ]/g,' ').replace(/\s+/g,' ').trim()===n);
+  if(registered.length){for(const r of registered)add(operationalScope(r));}
+  else add(reportedSupervisor(n));
+ };
+ for(const block of blocks){
+  named(block.sender);
+  for(const raw of block.lines){
+   const l=clean(raw).replace(/^[^A-Z0-9]+/,'');
+   const heading=/^(?:INFORMATIVO OPERACIONAL|EFETIVO OPERACIONAL|TURNO\b|HORARIO\b|PLANTAO\b)/.test(l);
+   if(heading){
+    for(const m of l.matchAll(/\bTURNO\s*(?:[:–-]\s*)?(?:(?:DA|DE|DO)\s+)?(MANHA|TARDE|NOITE|MADRUGADA|DIURNO|NOTURNO)\b/g))add(/NOITE|MADRUGADA|NOTURNO/.test(m[1])?'NOITE':'DIA');
+    for(const m of l.matchAll(/\b(0?6|18)\s*(?::00|H(?:00)?)?\s*(?:AS|A|ATE|[-–—])\s*(0?6|18)\s*(?::00|H(?:00)?)?\b/g))if(+m[1]!==+m[2])add(+m[1]===6?'DIA':'NOITE');
+   }
+   const lead=l.match(/^(?:SUPERVISOR(?:A)?|SUPERVISAO)\s*[:.]\s*(.+)$/);
+   if(lead)named(lead[1]);
+  }
+ }
+ return [...evidence];
+}
 function shiftAnswer(value){
  const n=clean(value).replace(/^(?:SUPERVISOR[A]?|SUPERVISAO|TURNO|HORARIO)\s*[:\-]?\s+/,'').replace(/[.!]+$/,'');
  if(/^(?:DIA|DIURNO|MANHA|TARDE|NOITE|NOTURNO|MADRUGADA)$/.test(n))return ({DIURNO:'DIA',NOTURNO:'NOITE',MADRUGADA:'NOITE'})[n]||n;
@@ -2068,15 +2094,22 @@ function gigRuntime(pool,admin){
     if(b.op==='submitReport'){
      const forwardedByCoord=role==='COORDENACAO';
      assert(forwardedByCoord||rec&&!rec.owner&&s.people[rec.who]&&userRole(s,rec.who)!=='VISITANTE','Acesso individual de liderança necessário.');
-     if(forwardedByCoord)assert(['DIA','NOITE'].includes(b.scope),'Selecione o plantão diurno ou noturno do informativo.');
      assert(s.month&&!s.roll&&b.month===s.month,'Confira o mês aberto.');
      assert(typeof b.text==='string'&&b.text.trim().length>=20&&b.text.length<=32000,'Cole o informativo completo (até 32 mil caracteres).');
      assert(typeof b.requestId==='string'&&/^[a-f0-9-]{36}$/.test(b.requestId),'Identificador de envio inválido.');
-     const who=forwardedByCoord?forwardingActor(rec):rec.who,leader=forwardedByCoord?{name:'Coordenação • '+actor,turn:b.scope==='NOITE'?'NOITE':'MANHA',role:'SUPERVISAO'}:s.people[who],now=Date.now(),stamp=Math.floor(now/1000);
-     const mid=hash('panel-report|'+who+'|'+b.requestId),fingerprint=hash((forwardedByCoord?b.scope+'|':'')+b.text.trim());
-     const previous=s.seen[mid];if(previous){assert(previous.fingerprint===fingerprint,'Envio alterado. Inicie um novo envio.');const previousId=previous.caseId||who,g=s.guides?.[previousId];assert(g?.groups?.[previous.key],'Conferência indisponível.');return {submission:{case:{id:previousId,key:previous.key,day:g.groups[previous.key].day,scope:g.groups[previous.key].scope},counts:previous.counts,guide:panelGuideView(s,g,previous.key,'Este envio já foi recebido. Abra a pergunta atual na central.'),duplicate:true}};}
-     const reports=supervisorReports(b.text,leader);
+     const who=forwardedByCoord?forwardingActor(rec):rec.who,now=Date.now(),stamp=Math.floor(now/1000);
+     const reports=supervisorReports(b.text,forwardedByCoord?null:s.people[who]);
      assert(reports.length,'Envie o informativo com data e efetivo.');
+     const evidence=reportScopeEvidence(s,reports);
+     assert(evidence.length<=1,'O informativo contém turnos diferentes. Envie um dia e um turno por vez.');
+     if(forwardedByCoord)assert(evidence.length===1,'Não identifiquei o turno no informativo. Confira se o cabeçalho, horário ou supervisor consta no texto.');
+     const scope=forwardedByCoord?evidence[0]:operationalScope(s.people[who]);
+     assert(scope,'Turno não definido. Procure a Coordenação.');
+     if(forwardedByCoord&&b.scope)assert(b.scope===scope,'O plantão selecionado diverge do informativo.');
+     assert(!evidence.length||evidence[0]===scope,'Este turno não está no seu cadastro.');
+     const leader=forwardedByCoord?{name:'Coordenação • '+actor,turn:scope==='NOITE'?'NOITE':'MANHA',role:'SUPERVISAO'}:s.people[who];
+     const mid=hash('panel-report|'+who+'|'+b.requestId),fingerprint=hash((forwardedByCoord?scope+'|':'')+b.text.trim());
+     const previous=s.seen[mid];if(previous){assert(previous.fingerprint===fingerprint,'Envio alterado. Inicie um novo envio.');const previousId=previous.caseId||who,g=s.guides?.[previousId];assert(g?.groups?.[previous.key],'Conferência indisponível.');return {submission:{case:{id:previousId,key:previous.key,day:g.groups[previous.key].day,scope:g.groups[previous.key].scope},counts:previous.counts,guide:panelGuideView(s,g,previous.key,'Este envio já foi recebido. Abra a pergunta atual na central.'),duplicate:true}};}
      const window=operationalScope(leader);
      assert(window,'Turno não definido. Procure a Coordenação.');
      for(const x of reports){
